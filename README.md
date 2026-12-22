@@ -1,0 +1,154 @@
+# SILA Baileys
+
+A WhatsApp socket library with native interactive message helpers:
+carousel cards, list menus, quick replies, and URL, copy, and call buttons.
+
+SILA Baileys is built on the official Baileys package
+(`@whiskeysockets/baileys`, pinned to 6.7.24) and re-exports its full
+surface. Everything that works with Baileys works here unchanged: QR and
+pairing-code login, groups, newsletters, media, presence, and receipts.
+The helpers below are added on top, because the upstream package exposes
+the interactive message proto types but no helpers for sending them.
+
+## Install
+
+```bash
+npm install sila-baileys
+```
+
+Or install directly from GitHub:
+
+```bash
+npm install github:ilovekego/sila-baileys
+```
+
+## Quick start
+
+```js
+const { makeWASocket, useMultiFileAuthState } = require('sila-baileys');
+
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState('./session');
+  const sock = makeWASocket({ auth: state });
+  sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('connection.update', ({ connection }) => {
+    if (connection === 'open') console.log('Connected');
+  });
+  return sock;
+}
+```
+
+Every socket created by `makeWASocket` carries the helpers below. If you
+already have a socket from another source, attach them with
+`attachHelpers(sock)`, or call the standalone forms such as
+`sendCarousel(sock, jid, options)`.
+
+## Carousel
+
+Horizontally scrollable cards. Each card can carry an image header
+(`imageUrl`, a `Buffer` in `image`, or a solid colour header generated
+from `color` as `[r, g, b]`), body text, a footer, and up to three
+buttons.
+
+```js
+await sock.sendCarousel(jid, {
+  text: 'Our products',
+  footer: 'SILA',
+  cards: [
+    {
+      title: 'SadeNet',
+      body: 'Deploy apps and pay per hour.',
+      color: [20, 83, 45],
+      buttons: [{ text: 'Visit', url: 'https://sadenet.tech' }],
+    },
+    {
+      title: 'SILA MD',
+      body: 'WhatsApp bot with university past papers.',
+      color: [30, 58, 138],
+      buttons: [{ text: 'Get started', id: 'start' }],
+    },
+  ],
+});
+```
+
+## List menu
+
+```js
+await sock.sendList(jid, {
+  text: 'Pick a university',
+  buttonText: 'Universities',
+  footer: 'Past Papers',
+  sections: [
+    {
+      title: 'Kenya',
+      rows: [
+        { id: 'embu', title: 'Embu', description: 'University of Embu' },
+        { id: 'meru', title: 'Meru', description: 'Meru University' },
+      ],
+    },
+  ],
+});
+```
+
+The tapped row id arrives in the incoming message as
+`listResponseMessage.singleSelectReply.selectedRowId`, and native-flow
+button taps arrive in `nativeFlowResponseMessage.paramsJson`.
+
+## Buttons
+
+```js
+await sock.sendButtons(jid, {
+  text: 'Your pairing code is ready.',
+  footer: 'SILA',
+  buttons: [
+    { text: 'Copy Code', copy: 'ABCD-1234' },
+    { text: 'Open site', url: 'https://sila-md.cv' },
+    { text: 'Call us', phone: '254700000000' },
+  ],
+});
+```
+
+Button shapes: `{ text, url }` for a link, `{ text, copy }` (or
+`{ text, code }`) for copy-to-clipboard, `{ text, phone }` for a call
+button, and `{ text, id }` for a quick reply. Raw native-flow buttons
+(`{ name, buttonParamsJson }`) pass through unchanged.
+
+## Quick replies
+
+```js
+await sock.sendQuickReplies(jid, {
+  text: 'Continue?',
+  replies: ['Yes', 'No'],
+});
+```
+
+## Copy and URL shortcuts
+
+```js
+await sock.sendCopyButton(jid, {
+  text: 'Pairing code: ABCD-1234',
+  code: 'ABCD-1234',
+  buttonText: 'Copy Code',
+});
+
+await sock.sendUrlButton(jid, {
+  text: 'Read the guide.',
+  url: 'https://sila-md.cv',
+  buttonText: 'Open guide',
+});
+```
+
+## Notes
+
+- Interactive messages are relayed with the `biz/native_flow` node
+  WhatsApp expects, wrapped in a view-once message, matching what the
+  official clients send.
+- Limits follow WhatsApp: up to 10 carousel cards, up to 3 buttons per
+  card or message, button labels are trimmed to 25 characters.
+- If a carousel card image cannot be uploaded, the card falls back to a
+  text header instead of failing the whole message.
+
+## License
+
+MIT. SILA Baileys builds on Baileys by WhiskeySockets, also MIT licensed;
+see the LICENSE file for attribution.
