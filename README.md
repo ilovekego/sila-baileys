@@ -152,3 +152,32 @@ await sock.sendUrlButton(jid, {
 
 MIT. SILA Baileys builds on Baileys by WhiskeySockets, also MIT licensed;
 see the LICENSE file for attribution.
+
+## View-once media
+
+Retrieve view-once photos and videos when they are received.
+`retrieveViewOnce` recognises the `viewOnceMessage`,
+`viewOnceMessageV2`, and `viewOnceMessageV2Extension` wrappers,
+downloads the media inside, and returns the buffer with its type and
+mimetype. Plain (non view-once) media messages work too.
+
+```js
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  for (const msg of messages) {
+    if (!sock.isViewOnceMessage(msg)) continue;
+    const media = await sock.retrieveViewOnce(msg);
+    // media: { buffer, type, mimetype, caption, isViewOnce, size }
+    if (media.type === 'image') {
+      await sock.sendMessage(msg.key.remoteJid, {
+        image: media.buffer,
+        caption: 'Retrieved view-once photo (' + media.size + ' bytes)',
+      });
+    }
+  }
+});
+```
+
+The standalone forms `retrieveViewOnce(message, options)` and
+`downloadViewOnce(message, options)` are exported as well, along with
+`isViewOnceMessage(message)`, `getViewOnceMedia(message)` for metadata
+without downloading, and `unwrapViewOnce(message)`.

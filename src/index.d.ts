@@ -70,7 +70,47 @@ export interface UrlButtonOptions extends InteractiveOptions {
   buttonText?: string;
 }
 
+export interface ViewOnceMediaInfo {
+  type: 'image' | 'video' | 'audio' | 'document' | 'sticker';
+  contentType: string;
+  mimetype: string | null;
+  caption: string;
+  fileLength: number | null;
+  width: number | null;
+  height: number | null;
+  seconds: number | null;
+  isViewOnce: boolean;
+  wrapper: string | null;
+  media: unknown;
+}
+
+export interface RetrievedViewOnce {
+  buffer: Buffer;
+  type: ViewOnceMediaInfo['type'];
+  contentType: string;
+  mimetype: string | null;
+  caption: string;
+  isViewOnce: boolean;
+  wrapper: string | null;
+  size: number;
+}
+
+export interface RetrieveViewOnceOptions {
+  logger?: unknown;
+  reuploadRequest?: (message: unknown) => Promise<unknown>;
+  download?: (message: unknown) => Promise<Buffer>;
+}
+
 export interface SilaSocket extends WASocket {
+  retrieveViewOnce(
+    message: unknown,
+    options?: RetrieveViewOnceOptions
+  ): Promise<RetrievedViewOnce>;
+  downloadViewOnce(
+    message: unknown,
+    options?: RetrieveViewOnceOptions
+  ): Promise<RetrievedViewOnce>;
+  isViewOnceMessage(message: unknown): boolean;
   sendCarousel(jid: string, options: CarouselOptions): Promise<unknown>;
   sendList(jid: string, options: ListOptions): Promise<unknown>;
   sendQuickReplies(jid: string, options: QuickRepliesOptions): Promise<unknown>;
@@ -115,5 +155,23 @@ export declare function sendUrlButton(
   jid: string,
   options: UrlButtonOptions
 ): Promise<unknown>;
+
+export declare function retrieveViewOnce(
+  message: unknown,
+  options?: RetrieveViewOnceOptions
+): Promise<RetrievedViewOnce>;
+export declare function downloadViewOnce(
+  message: unknown,
+  options?: RetrieveViewOnceOptions
+): Promise<RetrievedViewOnce>;
+export declare function isViewOnceMessage(message: unknown): boolean;
+export declare function getViewOnceMedia(
+  message: unknown
+): ViewOnceMediaInfo | null;
+export declare function unwrapViewOnce(message: unknown): {
+  content: unknown;
+  wrapper: string | null;
+  isViewOnce: boolean;
+};
 
 export default makeWASocket;

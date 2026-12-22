@@ -9,17 +9,24 @@
 
 const baileys = require('@whiskeysockets/baileys');
 const interactive = require('./interactive');
+const viewonce = require('./viewonce');
 
 function makeWASocket(config) {
   const sock = baileys.default(config);
-  return interactive.attachHelpers(sock);
+  return viewonce.attachViewOnceHelpers(interactive.attachHelpers(sock));
 }
 
 module.exports = {
   ...baileys,
   default: makeWASocket,
   makeWASocket,
-  attachHelpers: interactive.attachHelpers,
+  attachHelpers: (sock) =>
+    viewonce.attachViewOnceHelpers(interactive.attachHelpers(sock)),
+  retrieveViewOnce: viewonce.retrieveViewOnce,
+  downloadViewOnce: viewonce.downloadViewOnce,
+  isViewOnceMessage: viewonce.isViewOnceMessage,
+  getViewOnceMedia: viewonce.getViewOnceMedia,
+  unwrapViewOnce: viewonce.unwrapViewOnce,
   sendButtons: interactive.sendButtons,
   sendCarousel: interactive.sendCarousel,
   sendCopyButton: interactive.sendCopyButton,
