@@ -27,6 +27,7 @@ module.exports = {
   isViewOnceMessage: viewonce.isViewOnceMessage,
   getViewOnceMedia: viewonce.getViewOnceMedia,
   unwrapViewOnce: viewonce.unwrapViewOnce,
+  createMessageStore: viewonce.createMessageStore,
   sendButtons: interactive.sendButtons,
   sendCarousel: interactive.sendCarousel,
   sendCopyButton: interactive.sendCopyButton,

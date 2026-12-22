@@ -182,4 +182,24 @@ The standalone forms `retrieveViewOnce(message, options)` and
 `isViewOnceMessage(message)`, `getViewOnceMedia(message)` for metadata
 without downloading, and `unwrapViewOnce(message)`.
 
-Quoted view-once media is supported too: a reply such as ".vv" quoting a view-once photo or video can be passed to `retrieveViewOnce` and it downloads the quoted media.
+Quoted view-once media needs the original message. WhatsApp strips the
+media key and url from the copy inside a quote, so a ".vv" reply alone
+cannot be downloaded. Store every incoming message when it first
+arrives with `createMessageStore`, then pass the store so the quote
+resolves to the stored original:
+
+```js
+const { createMessageStore } = require('sila-baileys');
+const store = createMessageStore(200);
+
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  for (const msg of messages) {
+    store.set(msg);
+    const text = msg.message?.extendedTextMessage?.text || '';
+    if (text.trim().toLowerCase() === '.vv') {
+      const media = await sock.retrieveViewOnce(msg, { store });
+      // media.buffer holds the retrieved photo or video
+    }
+  }
+});
+```

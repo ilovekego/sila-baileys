@@ -81,6 +81,10 @@ export interface ViewOnceMediaInfo {
   seconds: number | null;
   isViewOnce: boolean;
   wrapper: string | null;
+  quoted: boolean;
+  stanzaId: string | null;
+  hasMediaKey: boolean;
+  hasUrl: boolean;
   media: unknown;
 }
 
@@ -99,7 +103,17 @@ export interface RetrieveViewOnceOptions {
   logger?: unknown;
   reuploadRequest?: (message: unknown) => Promise<unknown>;
   download?: (message: unknown) => Promise<Buffer>;
+  store?: MessageStore;
 }
+
+export interface MessageStore {
+  set(message: unknown): boolean;
+  get(id: string): unknown;
+  has(id: string): boolean;
+  readonly size: number;
+}
+
+export declare function createMessageStore(capacity?: number): MessageStore;
 
 export interface SilaSocket extends WASocket {
   retrieveViewOnce(

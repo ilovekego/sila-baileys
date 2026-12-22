@@ -39,6 +39,57 @@ function findQuoted(content) {
   return null;
 }
 
+function mediaKeyPresent(media) {
+  const key = media && media.mediaKey;
+  if (!key) return false;
+  if (Buffer.isBuffer(key) || key instanceof Uint8Array) return key.length > 0;
+  if (typeof key === 'string') return key.length > 0;
+  if (Array.isArray(key)) return key.length > 0;
+  return Object.keys(key).length > 0;
+}
+
+// Bounded in-memory store of full incoming messages, keyed by message
+// id. This matters for view-once: a quoted reply (".vv") carries a
+// stripped copy of the media with no mediaKey and no url, so it cannot
+// be downloaded. The original message, stored when it first arrived,
+// still has both. Store every incoming message, then pass the store
+// to retrieveViewOnce so a quote resolves to the original.
+function createMessageStore(capacity = 200) {
+  const map = new Map();
+  const cap = Math.max(1, Number(capacity) || 200);
+  return {
+    set(message) {
+      if (!message || !message.key || !message.key.id || !message.message) {
+        return false;
+      }
+      const id = message.key.id;
+      const existing = map.get(id);
+      if (existing) {
+        // Never let a later stub or stripped copy overwrite a stored
+        // original that still carries its media key.
+        const oldInfo = getViewOnceMedia(existing);
+        const newInfo = getViewOnceMedia(message);
+        if (oldInfo && oldInfo.hasMediaKey && !(newInfo && newInfo.hasMediaKey)) {
+          return false;
+        }
+        map.delete(id);
+      }
+      map.set(id, message);
+      while (map.size > cap) map.delete(map.keys().next().value);
+      return true;
+    },
+    get(id) {
+      return id ? map.get(id) : undefined;
+    },
+    has(id) {
+      return Boolean(id && map.has(id));
+    },
+    get size() {
+      return map.size;
+    },
+  };
+}
+
 function hasMedia(content) {
   return Boolean(
     content &&
@@ -125,6 +176,8 @@ function getViewOnceMedia(message) {
         wrapper,
         quoted,
         stanzaId,
+        hasMediaKey: mediaKeyPresent(media),
+        hasUrl: Boolean(media.url || media.directPath),
         media,
       };
     }
@@ -142,7 +195,28 @@ function getViewOnceMedia(message) {
 //   download        custom download function (message) => Promise<Buffer>,
 //                   mainly for tests
 async function retrieveViewOnce(message, options = {}) {
-  const info = getViewOnceMedia(message);
+  let info = getViewOnceMedia(message);
+  // Quoted view-once media is stripped of mediaKey and url. Resolve
+  // the quote to the stored original message when a store is given.
+  if (info && info.quoted && options.store && info.stanzaId) {
+    const stored =
+      typeof options.store.get === 'function'
+        ? options.store.get(info.stanzaId)
+        : options.store[info.stanzaId];
+    if (stored) {
+      const storedInfo = getViewOnceMedia(stored);
+      if (storedInfo && storedInfo.hasMediaKey) {
+        return retrieveViewOnce(stored, { ...options, store: undefined });
+      }
+    }
+  }
+  if (info && !info.hasMediaKey && !options.download) {
+    throw new Error(
+      info.quoted
+        ? 'quoted view-once media has no media key; store the original message on arrival and pass the store to retrieveViewOnce'
+        : 'view-once media has no media key'
+    );
+  }
   if (!info) {
     throw new TypeError('message does not contain downloadable media');
   }
@@ -206,6 +280,8 @@ function attachViewOnceHelpers(sock) {
 
 module.exports = {
   attachViewOnceHelpers,
+  createMessageStore,
+  mediaKeyPresent,
   downloadViewOnce,
   getViewOnceMedia,
   isViewOnceMessage,

@@ -146,3 +146,89 @@ test('media viewOnce flag without wrapper counts as view-once', () => {
   };
   assert.equal(viewonce.isViewOnceMessage(msg), true);
 });
+
+test('quoted view-once resolves to stored original with media key', async () => {
+  const store = lib.createMessageStore(200);
+  const original = {
+    key: { id: 'ORIG2', remoteJid: '254711111111@s.whatsapp.net' },
+    message: {
+      viewOnceMessageV2: {
+        message: {
+          imageMessage: {
+            url: 'https://example.invalid/media',
+            mediaKey: Buffer.alloc(32, 7),
+            mimetype: 'image/jpeg',
+          },
+        },
+      },
+    },
+  };
+  store.set(original);
+  // A later stripped copy must not overwrite the stored original.
+  store.set({
+    key: { id: 'ORIG2' },
+    message: { imageMessage: { mimetype: 'image/jpeg' } },
+  });
+  assert.equal(viewonce.getViewOnceMedia(store.get('ORIG2')).hasMediaKey, true);
+  const quote = {
+    key: { id: 'VV2', remoteJid: '254711111111@s.whatsapp.net' },
+    message: {
+      extendedTextMessage: {
+        text: '.vv',
+        contextInfo: {
+          stanzaId: 'ORIG2',
+          quotedMessage: {
+            viewOnceMessageV2: {
+              message: { imageMessage: { mimetype: 'image/jpeg' } },
+            },
+          },
+        },
+      },
+    },
+  };
+  const info = viewonce.getViewOnceMedia(quote);
+  assert.equal(info.hasMediaKey, false);
+  assert.equal(info.hasUrl, false);
+  const out = await lib.retrieveViewOnce(quote, {
+    store,
+    download: async (target) => {
+      assert.equal(target.key.id, 'ORIG2');
+      assert.ok(target.message.viewOnceMessageV2);
+      return Buffer.from('stored-bytes');
+    },
+  });
+  assert.equal(out.buffer.toString(), 'stored-bytes');
+});
+
+test('quoted view-once without store gives a clear error', async () => {
+  const quote = {
+    key: { id: 'VV3' },
+    message: {
+      extendedTextMessage: {
+        text: '.vv',
+        contextInfo: {
+          stanzaId: 'MISSING',
+          quotedMessage: {
+            viewOnceMessage: {
+              message: { imageMessage: { mimetype: 'image/jpeg' } },
+            },
+          },
+        },
+      },
+    },
+  };
+  await assert.rejects(
+    () => lib.retrieveViewOnce(quote),
+    /quoted view-once media has no media key/
+  );
+});
+
+test('message store is bounded', () => {
+  const store = lib.createMessageStore(2);
+  for (const id of ['A', 'B', 'C']) {
+    store.set({ key: { id }, message: { conversation: id } });
+  }
+  assert.equal(store.size, 2);
+  assert.equal(store.has('A'), false);
+  assert.equal(store.has('C'), true);
+});
