@@ -98,3 +98,51 @@ test('attachHelpers adds view-once helpers to a socket', async () => {
   assert.equal(typeof fakeSock.downloadViewOnce, 'function');
   assert.equal(fakeSock.isViewOnceMessage(viewOnceImage('viewOnceMessage')), true);
 });
+
+test('quoted view-once (.vv reply) is detected and downloaded as its own message', async () => {
+  const msg = {
+    key: { id: 'VV1', remoteJid: '254711111111@s.whatsapp.net' },
+    message: {
+      extendedTextMessage: {
+        text: '.vv',
+        contextInfo: {
+          stanzaId: 'ORIGINAL1',
+          quotedMessage: {
+            viewOnceMessageV2: {
+              message: {
+                imageMessage: {
+                  url: 'https://example.invalid/media',
+                  mimetype: 'image/jpeg',
+                  caption: '',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  assert.equal(viewonce.isViewOnceMessage(msg), true);
+  const info = viewonce.getViewOnceMedia(msg);
+  assert.equal(info.type, 'image');
+  assert.equal(info.quoted, true);
+  assert.equal(info.stanzaId, 'ORIGINAL1');
+  const out = await lib.retrieveViewOnce(msg, {
+    download: async (target) => {
+      assert.equal(target.key.id, 'ORIGINAL1');
+      assert.ok(target.message.imageMessage);
+      return Buffer.from('quoted-bytes');
+    },
+  });
+  assert.equal(out.buffer.toString(), 'quoted-bytes');
+  assert.equal(out.quoted, true);
+  assert.equal(out.isViewOnce, true);
+});
+
+test('media viewOnce flag without wrapper counts as view-once', () => {
+  const msg = {
+    key: { id: 'F1' },
+    message: { imageMessage: { mimetype: 'image/jpeg', viewOnce: true } },
+  };
+  assert.equal(viewonce.isViewOnceMessage(msg), true);
+});

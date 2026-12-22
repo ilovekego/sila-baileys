@@ -181,3 +181,5 @@ The standalone forms `retrieveViewOnce(message, options)` and
 `downloadViewOnce(message, options)` are exported as well, along with
 `isViewOnceMessage(message)`, `getViewOnceMedia(message)` for metadata
 without downloading, and `unwrapViewOnce(message)`.
+
+Quoted view-once media is supported too: a reply such as ".vv" quoting a view-once photo or video can be passed to `retrieveViewOnce` and it downloads the quoted media.

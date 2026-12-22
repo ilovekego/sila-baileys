@@ -25,17 +25,44 @@ const MEDIA_TYPES = {
   stickerMessage: 'sticker',
 };
 
+// Finds a quoted message inside contextInfo, the shape a reply such as
+// the common ".vv" command carries when it quotes view-once media.
+function findQuoted(content) {
+  if (!content || typeof content !== 'object') return null;
+  for (const key of Object.keys(content)) {
+    const part = content[key];
+    const ctx = part && typeof part === 'object' ? part.contextInfo : null;
+    if (ctx && ctx.quotedMessage) {
+      return { quotedMessage: ctx.quotedMessage, stanzaId: ctx.stanzaId || null };
+    }
+  }
+  return null;
+}
+
+function hasMedia(content) {
+  return Boolean(
+    content &&
+      Object.keys(MEDIA_TYPES).some(
+        (key) => content[key] && typeof content[key] === 'object'
+      )
+  );
+}
+
 // Accepts a full WAMessage ({ key, message }) or a bare message content
 // object, and returns the innermost content plus which view-once wrapper
 // was found, if any. Ephemeral wrappers around a view-once message are
-// unwrapped too.
+// unwrapped too. When the message itself carries no media but quotes
+// view-once media (a ".vv" reply), the quoted content is returned with
+// quoted: true and the quoted stanza id.
 function unwrapViewOnce(message) {
   let content =
     message && typeof message === 'object' && message.message
       ? message.message
       : message;
   let wrapper = null;
-  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth++) {
+  let quoted = false;
+  let stanzaId = null;
+  for (let depth = 0; depth < 6 && content && typeof content === 'object'; depth++) {
     const found = WRAPPERS.find((name) => content[name] && content[name].message);
     if (found) {
       wrapper = found;
@@ -46,9 +73,30 @@ function unwrapViewOnce(message) {
       content = content.ephemeralMessage.message;
       continue;
     }
+    if (!hasMedia(content)) {
+      const hit = findQuoted(content);
+      if (hit) {
+        quoted = true;
+        stanzaId = hit.stanzaId;
+        content = hit.quotedMessage;
+        continue;
+      }
+    }
     break;
   }
-  return { content: content || null, wrapper, isViewOnce: Boolean(wrapper) };
+  const mediaFlag = Boolean(
+    content &&
+      Object.keys(MEDIA_TYPES).some(
+        (key) => content[key] && content[key].viewOnce
+      )
+  );
+  return {
+    content: content || null,
+    wrapper,
+    quoted,
+    stanzaId,
+    isViewOnce: Boolean(wrapper) || mediaFlag,
+  };
 }
 
 function isViewOnceMessage(message) {
@@ -58,7 +106,8 @@ function isViewOnceMessage(message) {
 // Describes the media inside a (possibly view-once) message without
 // downloading it. Returns null when there is no media content.
 function getViewOnceMedia(message) {
-  const { content, wrapper, isViewOnce } = unwrapViewOnce(message);
+  const { content, wrapper, isViewOnce, quoted, stanzaId } =
+    unwrapViewOnce(message);
   if (!content) return null;
   for (const key of Object.keys(MEDIA_TYPES)) {
     const media = content[key];
@@ -74,6 +123,8 @@ function getViewOnceMedia(message) {
         seconds: media.seconds || null,
         isViewOnce,
         wrapper,
+        quoted,
+        stanzaId,
         media,
       };
     }
@@ -106,7 +157,21 @@ async function retrieveViewOnce(message, options = {}) {
           ? { logger: options.logger, reuploadRequest: options.reuploadRequest }
           : undefined
       ));
-  const buffer = await download(message);
+  // A quoted view-once message must be downloaded as its own message:
+  // the downloader reads message.message, which for a ".vv" reply is
+  // the quoting text, not the media.
+  const target = info.quoted
+    ? {
+        key: {
+          ...(message && message.key ? message.key : {}),
+          id: info.stanzaId || (message && message.key && message.key.id),
+        },
+        message: unwrapViewOnce(message).content
+          ? { [info.contentType]: info.media }
+          : message.message,
+      }
+    : message;
+  const buffer = await download(target);
   if (!Buffer.isBuffer(buffer)) {
     throw new TypeError('media download did not return a Buffer');
   }
@@ -118,6 +183,7 @@ async function retrieveViewOnce(message, options = {}) {
     caption: info.caption,
     isViewOnce: info.isViewOnce,
     wrapper: info.wrapper,
+    quoted: info.quoted,
     size: buffer.length,
   };
 }
@@ -143,6 +209,7 @@ module.exports = {
   downloadViewOnce,
   getViewOnceMedia,
   isViewOnceMessage,
+  findQuoted,
   retrieveViewOnce,
   unwrapViewOnce,
 };
