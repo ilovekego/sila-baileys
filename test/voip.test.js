@@ -20,6 +20,7 @@ function fakeVoip({ answer = true, endBeforeAnswer = false } = {}) {
       this.state = { status: 'offering' };
       this.hungUp = false;
       this.subscribed = null;
+      this.subscriptions = [];
     }
     get status() {
       return this.state.status;
@@ -32,6 +33,7 @@ function fakeVoip({ answer = true, endBeforeAnswer = false } = {}) {
     }
     subscribe(player) {
       this.subscribed = player;
+      this.subscriptions.push(player);
       return { player, unsubscribe() {} };
     }
     async hangup() {
@@ -73,6 +75,7 @@ function fakeVoip({ answer = true, endBeforeAnswer = false } = {}) {
       Ended: 'ended',
     },
     AudioPlayerStatus: { Idle: 'idle', Playing: 'playing', Buffering: 'buffering' },
+    VideoPlayerStatus: { Idle: 'idle', Playing: 'playing', Buffering: 'buffering' },
     createUdpDialer: () => 'udp-dialer',
     createCallManager(sock, opts) {
       seen.managers += 1;
@@ -102,6 +105,16 @@ function fakeVoip({ answer = true, endBeforeAnswer = false } = {}) {
       seen.player = new FakePlayer();
       return seen.player;
     },
+    createVideoPlayer() {
+      seen.videoPlayer = new FakePlayer();
+      return seen.videoPlayer;
+    },
+    createVideoResource(source, opts) {
+      const resource = { source, opts, ended: false, read() {} };
+      seen.videoResources = seen.videoResources || [];
+      seen.videoResources.push(resource);
+      return resource;
+    },
     createAudioResource(source, opts) {
       const resource = {
         source,
@@ -130,11 +143,13 @@ function fakeSock() {
 
 test('exports voip helpers and attaches them to sockets', () => {
   assert.equal(typeof lib.callWithAudio, 'function');
+  assert.equal(typeof lib.callWithVideo, 'function');
   assert.equal(typeof lib.endCall, 'function');
   assert.equal(typeof lib.stopCall, 'function');
   assert.equal(typeof lib.getCallManager, 'function');
   const sock = lib.attachHelpers({});
   assert.equal(typeof sock.callWithAudio, 'function');
+  assert.equal(typeof sock.callWithVideo, 'function');
   assert.equal(typeof sock.endCall, 'function');
   assert.equal(typeof sock.stopCall, 'function');
 });
@@ -343,5 +358,45 @@ test('bad audio source and bad jid reject before loading voip', async () => {
   await assert.rejects(
     lib.callWithAudio(fakeSock(), '120363000000000000@g.us', './song.mp3', {}),
     (err) => err.code === 'SILA_VOIP_BAD_JID'
+  );
+});
+
+
+test('callWithVideo places a video call and plays audio plus 720p video', async () => {
+  const { voip, seen } = fakeVoip();
+  const sock = lib.attachHelpers(fakeSock());
+  const handle = await sock.callWithVideo('254700000000', './clip.mp4', {
+    voip,
+    fps: 25,
+  });
+  assert.deepEqual(seen.placed, [
+    { jid: '254700000000@s.whatsapp.net', placeOpts: { video: true } },
+  ]);
+  assert.equal(seen.resources[0].source, './clip.mp4');
+  assert.equal(seen.videoResources.length, 1);
+  assert.equal(seen.videoResources[0].source, './clip.mp4');
+  assert.equal(seen.videoResources[0].opts.width, 1280);
+  assert.equal(seen.videoResources[0].opts.height, 720);
+  assert.equal(seen.videoResources[0].opts.fps, 25);
+  assert.equal(seen.videoResources[0].opts.bitrate, 1800000);
+  assert.deepEqual(seen.call.subscriptions, [seen.player, seen.videoPlayer]);
+  assert.equal(seen.videoPlayer.played, seen.videoResources[0]);
+  assert.equal(handle.videoPlayer, seen.videoPlayer);
+  await new Promise((resolve) => setImmediate(resolve));
+  seen.videoPlayer.finish();
+  const result = await handle.done;
+  assert.equal(result.reason, 'video-ended');
+  assert.equal(seen.call.hungUp, true);
+});
+
+test('callWithVideo validates source and dimensions', async () => {
+  await assert.rejects(
+    lib.callWithVideo(fakeSock(), '254700000000', null, {}),
+    (err) => err.code === 'SILA_VOIP_BAD_VIDEO'
+  );
+  const { voip } = fakeVoip();
+  await assert.rejects(
+    lib.callWithVideo(fakeSock(), '254700000000', './clip.mp4', { voip, width: 1279 }),
+    (err) => err.code === 'SILA_VOIP_BAD_OPTION'
   );
 });

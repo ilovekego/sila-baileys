@@ -258,7 +258,7 @@ decides whether to honour it for view-once media; pairing with the
 Android identity above is the recommended setup for receiving
 originals in full.
 
-## Voice calls with audio (optional)
+## Voice and video calls (optional)
 
 `sock.callWithAudio(jid, audioSource, options)` places a 1:1 WhatsApp
 voice call and plays audio into it: a file path, a URL, or a readable
@@ -336,3 +336,22 @@ cached per socket, because it taps the socket's call stanzas.
 A bare phone number is accepted and normalized to
 `<number>@s.whatsapp.net`; `@lid` user jids work too. Group jids are
 rejected: this helper places 1:1 calls.
+
+
+### Video calls
+
+`sock.callWithVideo(jid, videoSource, options)` places a 1:1 video
+call and plays a video file or URL into it, audio and video together.
+It defaults to 1280x720 at 30 fps and 1.8 Mbit/s, re-encoded by
+FFmpeg with libx264 to H.264 Constrained Baseline, the form WhatsApp
+sends; tune with `width`, `height`, `fps`, and `bitrate` options. The
+source must be a file path or URL, since the audio and video players
+each open it. The handle adds `videoPlayer` and `videoResource`, and
+`handle.done` resolves with `video-ended` or `audio-ended`, whichever
+finishes first. `sock.endCall()` stops it like a voice call.
+
+```js
+const handle = await sock.callWithVideo('254700000000', './clip.mp4', {
+  width: 1280, height: 720, fps: 30, bitrate: 1800000, dialer: 'udp',
+});
+```

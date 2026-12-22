@@ -179,6 +179,34 @@ function assertAudioSource(source) {
   );
 }
 
+function assertVideoSource(source) {
+  // A file path or URL: audio and video players each open the source,
+  // so a one-shot readable stream cannot feed both.
+  if (typeof source === 'string' && source.trim()) return;
+  throw voipError(
+    'callWithVideo needs a video file path or URL (anything FFmpeg can ' +
+      'read, with audio and video).',
+    'SILA_VOIP_BAD_VIDEO'
+  );
+}
+
+function videoOptions(opts) {
+  const width = opts.width == null ? 1280 : opts.width;
+  const height = opts.height == null ? 720 : opts.height;
+  const fps = opts.fps == null ? 30 : opts.fps;
+  const bitrate = opts.bitrate == null ? 1800000 : opts.bitrate;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || width % 2 || height % 2) {
+    throw voipError('Video width and height must be positive even integers.', 'SILA_VOIP_BAD_OPTION');
+  }
+  if (!Number.isFinite(fps) || fps <= 0 || fps > 60) {
+    throw voipError('Video fps must be between 1 and 60.', 'SILA_VOIP_BAD_OPTION');
+  }
+  if (!Number.isFinite(bitrate) || bitrate <= 0) {
+    throw voipError('Video bitrate must be a positive number.', 'SILA_VOIP_BAD_OPTION');
+  }
+  return { width, height, fps, bitrate };
+}
+
 function isPrebuiltResource(source) {
   return (
     !!source &&
@@ -362,9 +390,10 @@ function waitForActive(call, timeoutMs, activeStatus, endedStatus) {
  * - voip / loadVoip: inject the baileys-voip module (tests, custom builds).
  * - skipCompatCheck: skip the Baileys 7 socket surface check.
  */
-async function callWithAudio(sock, jid, audioSource, opts = {}) {
+async function callWithMedia(sock, jid, source, opts = {}, video = false) {
   const target = normalizeCallJid(jid);
-  assertAudioSource(audioSource);
+  if (video) assertVideoSource(source); else assertAudioSource(source);
+  const videoOpts = video ? videoOptions(opts) : null;
   const ringingTimeoutMs =
     opts.ringingTimeoutMs != null
       ? opts.ringingTimeoutMs
@@ -402,15 +431,21 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
   const idleStatus = AudioPlayerStatus.Idle || 'idle';
   const playingStatus = AudioPlayerStatus.Playing || 'playing';
 
-  const call = await manager.place(target, { video: false });
+  const call = await manager.place(target, { video });
   const player = voip.createAudioPlayer(
     opts.playerOptions || {
       behaviors: { noSubscriber: 'pause' },
     }
   );
+  const videoPlayer = video
+    ? voip.createVideoPlayer(opts.videoPlayerOptions || { behaviors: { noSubscriber: 'pause' } })
+    : null;
 
   let resource;
+  let videoResource;
   let playbackStarted = false;
+  let videoPlaybackStarted = false;
+  let mediaEnding = false;
   let finished = false;
   let localHangup = false;
   let resolveDone;
@@ -426,9 +461,13 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
   const handle = {
     call,
     player,
+    videoPlayer,
     manager,
     get resource() {
       return resource;
+    },
+    get videoResource() {
+      return videoResource;
     },
     get state() {
       return call.state;
@@ -447,10 +486,12 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
     // fire synchronously inside stop()/hangup() and must not win the
     // finish reason over the local hangup.
     localHangup = true;
-    try {
-      if (player && typeof player.stop === 'function') player.stop();
-    } catch (_) {
-      // Player already idle; hanging up is what matters.
+    for (const p of [player, videoPlayer]) {
+      try {
+        if (p && typeof p.stop === 'function') p.stop();
+      } catch (_) {
+        // Player already idle; hanging up is what matters.
+      }
     }
     if (call && typeof call.hangup === 'function') {
       await call.hangup();
@@ -462,7 +503,7 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
     if (finished) return;
     finished = true;
     if (activeCalls.get(sock) === handle) activeCalls.delete(sock);
-    resolveDone({ call, player, ...result });
+    resolveDone({ call, player, videoPlayer, ...result });
   }
 
   function fail(err) {
@@ -479,6 +520,7 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
       }
       const status = to && to.status ? to.status : callStatus(call);
       if (status === endedStatus) {
+        for (const p of [player, videoPlayer]) { try { if (p && p.stop) p.stop(); } catch (_) {} }
         finish({
           reason: localHangup ? 'local-hangup' : 'call-ended',
           endReason: call.state ? call.state.endReason : undefined,
@@ -496,9 +538,11 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
       }
       const status = to && to.status ? to.status : undefined;
       if (status === playingStatus) playbackStarted = true;
-      if (status === idleStatus && playbackStarted && !localHangup) {
+      if (status === idleStatus && playbackStarted && !localHangup && !mediaEnding) {
+        mediaEnding = true;
         // The resource ran out (or was stopped): the song is over.
         const resourceError = resource && resource.error;
+        try { if (videoPlayer && videoPlayer.stop) videoPlayer.stop(); } catch (_) {}
         if (resourceError) {
           fail(
             voipError(
@@ -522,6 +566,8 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
       }
     });
     player.on('error', (err) => {
+      if (mediaEnding) return;
+      mediaEnding = true;
       if (typeof opts.onError === 'function') opts.onError(err);
       fail(
         voipError(
@@ -533,6 +579,44 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
       if (hangupOnAudioEnd) {
         Promise.resolve(call.hangup && call.hangup()).catch(() => {});
       }
+    });
+  }
+
+  if (videoPlayer && videoPlayer.on) {
+    const VideoPlayerStatus = voip.VideoPlayerStatus || {};
+    const videoIdle = VideoPlayerStatus.Idle || 'idle';
+    const videoPlaying = VideoPlayerStatus.Playing || 'playing';
+    videoPlayer.on('stateChange', (from, to) => {
+      if (typeof opts.onVideoPlayerStateChange === 'function') {
+        opts.onVideoPlayerStateChange(from, to, videoPlayer);
+      }
+      const status = to && to.status ? to.status : undefined;
+      if (status === videoPlaying) videoPlaybackStarted = true;
+      if (status === videoIdle && videoPlaybackStarted && !localHangup && !mediaEnding) {
+        mediaEnding = true;
+        const resourceError = videoResource && videoResource.error;
+        try { if (player && player.stop) player.stop(); } catch (_) {}
+        if (resourceError) {
+          fail(voipError(
+            'Video playback failed: ' + (resourceError.message || resourceError),
+            'SILA_VOIP_VIDEO_ERROR', resourceError));
+        } else if (hangupOnAudioEnd) {
+          finish({ reason: 'video-ended' });
+        } else {
+          finish({ reason: 'video-ended', callLeftUp: true });
+        }
+        if (hangupOnAudioEnd) Promise.resolve(call.hangup && call.hangup()).catch(() => {});
+      }
+    });
+    videoPlayer.on('error', (err) => {
+      if (mediaEnding) return;
+      mediaEnding = true;
+      if (typeof opts.onError === 'function') opts.onError(err);
+      try { if (player && player.stop) player.stop(); } catch (_) {}
+      fail(voipError(
+        'Video playback failed: ' + (err && err.message ? err.message : err),
+        'SILA_VOIP_VIDEO_ERROR', err));
+      if (hangupOnAudioEnd) Promise.resolve(call.hangup && call.hangup()).catch(() => {});
     });
   }
 
@@ -555,9 +639,9 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
 
   // Build the resource only once the call is Active, so FFmpeg does not
   // decode (and a stream does not drain) while the phone is still ringing.
-  resource = isPrebuiltResource(audioSource)
-    ? audioSource
-    : voip.createAudioResource(audioSource, {
+  resource = !video && isPrebuiltResource(source)
+    ? source
+    : voip.createAudioResource(source, {
         inputType: opts.inputType,
         inlineVolume: opts.volume != null ? true : opts.inlineVolume,
         metadata: opts.metadata,
@@ -565,9 +649,22 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
   if (opts.volume != null && resource.volume) {
     resource.volume.setVolume(opts.volume);
   }
+  if (video) {
+    videoResource = voip.createVideoResource(source, {
+      width: videoOpts.width,
+      height: videoOpts.height,
+      fps: videoOpts.fps,
+      bitrate: videoOpts.bitrate,
+      keyframeInterval: opts.keyframeInterval,
+      inputType: opts.videoInputType,
+      metadata: opts.metadata,
+    });
+  }
 
   call.subscribe(player);
+  if (videoPlayer) call.subscribe(videoPlayer);
   player.play(resource);
+  if (videoPlayer) videoPlayer.play(videoResource);
 
   if (opts.waitForEnd) {
     await done;
@@ -575,7 +672,24 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
   return handle;
 }
 
-/** Hang up the current callWithAudio call on this socket, if any. */
+async function callWithAudio(sock, jid, audioSource, opts = {}) {
+  return callWithMedia(sock, jid, audioSource, opts, false);
+}
+
+/**
+ * Place a 1:1 video call and play a video file/URL into it, audio and
+ * video together. Defaults to 1280x720 at 30 fps and 1.8 Mbit/s,
+ * re-encoded by FFmpeg/libx264 to H.264 Constrained Baseline, the form
+ * WhatsApp sends. Options width/height/fps/bitrate/keyframeInterval
+ * tune the video; the rest match callWithAudio. The handle adds
+ * videoPlayer and videoResource; done resolves 'video-ended' or
+ * 'audio-ended', whichever finishes first.
+ */
+async function callWithVideo(sock, jid, videoSource, opts = {}) {
+  return callWithMedia(sock, jid, videoSource, opts, true);
+}
+
+/** Hang up the current callWithAudio/callWithVideo call, if any. */
 async function endCall(sock) {
   const handle = activeCalls.get(sock);
   if (handle) {
@@ -600,6 +714,8 @@ async function endCall(sock) {
 function attachVoipHelpers(sock) {
   sock.callWithAudio = (jid, audioSource, opts) =>
     callWithAudio(sock, jid, audioSource, opts);
+  sock.callWithVideo = (jid, videoSource, opts) =>
+    callWithVideo(sock, jid, videoSource, opts);
   sock.endCall = () => endCall(sock);
   sock.stopCall = sock.endCall;
   sock.getCallManager = (opts) => getCallManager(sock, opts);
@@ -610,6 +726,7 @@ function attachVoipHelpers(sock) {
 module.exports = {
   attachVoipHelpers,
   callWithAudio,
+  callWithVideo,
   endCall,
   stopCall: endCall,
   getCallManager,

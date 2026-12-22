@@ -199,10 +199,26 @@ export interface CallWithAudioOptions {
   onManagerError?: (error: Error) => void;
 }
 
+export interface CallWithVideoOptions extends CallWithAudioOptions {
+  /** Default 1280. */
+  width?: number;
+  /** Default 720. */
+  height?: number;
+  /** Default 30. */
+  fps?: number;
+  /** Target video bitrate in bits per second. Default 1800000. */
+  bitrate?: number;
+  keyframeInterval?: number;
+  videoInputType?: string;
+  videoPlayerOptions?: unknown;
+  onVideoPlayerStateChange?: (from: unknown, to: unknown, player: unknown) => void;
+}
+
 export interface CallWithAudioResult {
-  reason: 'audio-ended' | 'call-ended' | 'local-hangup';
+  reason: 'audio-ended' | 'video-ended' | 'call-ended' | 'local-hangup';
   call: unknown;
   player: unknown;
+  videoPlayer?: unknown;
   endReason?: unknown;
   callLeftUp?: boolean;
 }
@@ -212,6 +228,9 @@ export interface CallWithAudioHandle {
   call: unknown;
   /** The baileys-voip AudioPlayer. */
   player: unknown;
+  /** The baileys-voip VideoPlayer (callWithVideo only). */
+  videoPlayer?: unknown;
+  videoResource?: unknown;
   /** The baileys-voip CallManager for this socket. */
   manager: unknown;
   resource: unknown;
@@ -229,6 +248,12 @@ export declare function callWithAudio(
   jid: string,
   audioSource: CallAudioSource,
   options?: CallWithAudioOptions
+): Promise<CallWithAudioHandle>;
+export declare function callWithVideo(
+  sock: WASocket,
+  jid: string,
+  videoSource: string,
+  options?: CallWithVideoOptions
 ): Promise<CallWithAudioHandle>;
 export declare function endCall(sock: WASocket): Promise<boolean>;
 export declare function stopCall(sock: WASocket): Promise<boolean>;
@@ -267,6 +292,11 @@ export interface SilaSocket extends WASocket {
     jid: string,
     audioSource: CallAudioSource,
     options?: CallWithAudioOptions
+  ): Promise<CallWithAudioHandle>;
+  callWithVideo(
+    jid: string,
+    videoSource: string,
+    options?: CallWithVideoOptions
   ): Promise<CallWithAudioHandle>;
   endCall(): Promise<boolean>;
   stopCall(): Promise<boolean>;

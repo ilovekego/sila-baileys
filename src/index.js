@@ -72,6 +72,7 @@ module.exports = {
   makeWASocket,
   attachHelpers: attachAllHelpers,
   callWithAudio: voip.callWithAudio,
+  callWithVideo: voip.callWithVideo,
   endCall: voip.endCall,
   stopCall: voip.stopCall,
   getCallManager: voip.getCallManager,
