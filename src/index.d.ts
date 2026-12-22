@@ -2,6 +2,32 @@ import baileys, { WASocket } from '@whiskeysockets/baileys';
 
 export * from '@whiskeysockets/baileys';
 
+export type SilaBrowserIdentity = [string, string, string];
+
+export interface SilaBrowsers {
+  ubuntu(browser: string): SilaBrowserIdentity;
+  macOS(browser: string): SilaBrowserIdentity;
+  baileys(browser: string): SilaBrowserIdentity;
+  windows(browser: string): SilaBrowserIdentity;
+  appropriate(browser: string): SilaBrowserIdentity;
+  /** Android companion identity; required for full view-once delivery. */
+  android(browser?: string): SilaBrowserIdentity;
+}
+
+export declare const Browsers: SilaBrowsers;
+
+/** Browsers.android('Chrome'): the identity view-once retrieval needs. */
+export declare const VIEW_ONCE_BROWSER: SilaBrowserIdentity;
+
+/**
+ * Socket options with the Android identity view-once retrieval needs.
+ * The identity is registered at pairing time, so switching an
+ * already-paired session requires re-pairing with a fresh session.
+ */
+export declare function silaSocketOptions<T extends object>(
+  options?: T
+): T & { browser: SilaBrowserIdentity };
+
 export interface SilaButton {
   text?: string;
   url?: string;

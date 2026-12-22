@@ -11,6 +11,30 @@ const baileys = require('@whiskeysockets/baileys');
 const interactive = require('./interactive');
 const viewonce = require('./viewonce');
 
+// View-once delivery depends on the companion-device identity declared
+// at pairing time. WhatsApp fans the full, downloadable view-once
+// original out to an Android-identity companion device, while a
+// desktop identity (the upstream default, Browsers.ubuntu('Chrome'))
+// receives only a stub with no media content. Upstream Baileys has no
+// Android browser identity, so SILA Baileys adds one. The identity is
+// registered with WhatsApp when the device pairs, so changing the
+// browser option on an already-paired session does not change the
+// registered identity: re-pair with a fresh session to switch.
+const Browsers = {
+  ...baileys.Browsers,
+  android: (browser = 'Chrome') => ['Android', browser, '13'],
+};
+
+const VIEW_ONCE_BROWSER = Browsers.android('Chrome');
+
+// Socket options with the Android identity view-once retrieval needs.
+// Pass your own options through; an explicit browser in them wins.
+function silaSocketOptions(options = {}) {
+  const config = { browser: [...VIEW_ONCE_BROWSER], ...options };
+  if (!config.browser) config.browser = [...VIEW_ONCE_BROWSER];
+  return config;
+}
+
 function makeWASocket(config) {
   const sock = baileys.default(config);
   return viewonce.attachViewOnceHelpers(interactive.attachHelpers(sock));
@@ -18,6 +42,9 @@ function makeWASocket(config) {
 
 module.exports = {
   ...baileys,
+  Browsers,
+  VIEW_ONCE_BROWSER,
+  silaSocketOptions,
   default: makeWASocket,
   makeWASocket,
   attachHelpers: (sock) =>

@@ -282,3 +282,25 @@ test('requestViewOnceResend resolves recovered upsert', async () => {
   const recovered = await promise;
   assert.equal(recovered.key.id, 'S1');
 });
+
+test('Browsers.android gives the Android identity view-once needs', () => {
+  assert.deepEqual(lib.Browsers.android('Chrome'), ['Android', 'Chrome', '13']);
+  assert.deepEqual(lib.Browsers.android(), ['Android', 'Chrome', '13']);
+  // Upstream identities still pass through unchanged.
+  assert.deepEqual(lib.Browsers.ubuntu('Chrome'), ['Ubuntu', 'Chrome', '22.04.4']);
+  assert.deepEqual(lib.VIEW_ONCE_BROWSER, ['Android', 'Chrome', '13']);
+});
+
+test('silaSocketOptions sets the Android identity and passes options through', () => {
+  const auth = { creds: {} };
+  const config = lib.silaSocketOptions({ auth, syncFullHistory: false });
+  assert.deepEqual(config.browser, ['Android', 'Chrome', '13']);
+  assert.equal(config.auth, auth);
+  assert.equal(config.syncFullHistory, false);
+  // An explicit browser wins, and mutating a returned tuple is safe.
+  const custom = lib.silaSocketOptions({ browser: ['Ubuntu', 'Chrome', '22.04.4'] });
+  assert.deepEqual(custom.browser, ['Ubuntu', 'Chrome', '22.04.4']);
+  config.browser[0] = 'Mutated';
+  assert.deepEqual(lib.VIEW_ONCE_BROWSER, ['Android', 'Chrome', '13']);
+  assert.deepEqual(lib.silaSocketOptions().browser, ['Android', 'Chrome', '13']);
+});
