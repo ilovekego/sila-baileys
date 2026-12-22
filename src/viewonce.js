@@ -196,6 +196,17 @@ function getViewOnceMedia(message) {
 //                   mainly for tests
 async function retrieveViewOnce(message, options = {}) {
   let info = getViewOnceMedia(message);
+  if (options.archive) {
+    const id =
+      (info && info.stanzaId) ||
+      (message && message.key && message.key.id);
+    const cached = id ? options.archive.getBytes(id) : undefined;
+    if (cached) return cached;
+    const archived = id ? options.archive.get(id) : undefined;
+    if (archived && archived !== message) {
+      return retrieveViewOnce(archived, { ...options, archive: undefined });
+    }
+  }
   // Quoted view-once media is stripped of mediaKey and url. Resolve
   // the quote to the stored original message when a store is given.
   if (info && info.quoted && options.store && info.stanzaId) {
@@ -275,6 +286,16 @@ function attachViewOnceHelpers(sock) {
     });
   sock.downloadViewOnce = sock.retrieveViewOnce;
   sock.isViewOnceMessage = isViewOnceMessage;
+  sock.isViewOnceStub = isViewOnceStub;
+  sock.captureViewOnce = (message, options = {}) =>
+    captureViewOnce(message, {
+      reuploadRequest: sock.updateMediaMessage
+        ? (msg) => sock.updateMediaMessage(msg)
+        : undefined,
+      ...options,
+    });
+  sock.requestViewOnceResend = (stub, options = {}) =>
+    requestViewOnceResend(sock, stub, options);
   return sock;
 }
 
@@ -288,4 +309,166 @@ module.exports = {
   findQuoted,
   retrieveViewOnce,
   unwrapViewOnce,
+  isViewOnceStub,
+  createViewOnceArchive,
+  captureViewOnce,
+  requestViewOnceResend,
 };
+
+// A view-once stub is how WhatsApp delivers view-once media to a
+// companion device it will not fan the media out to: no message
+// content, key.isViewOnce set, stub type CIPHERTEXT (2). The only
+// recovery route is a placeholder resend request to the primary
+// phone; the phone may or may not honour it for view-once media.
+function isViewOnceStub(message) {
+  return Boolean(
+    message &&
+      message.key &&
+      message.key.isViewOnce &&
+      !message.message
+  );
+}
+
+// Archive of original view-once messages plus downloaded bytes, the
+// mechanism proven in production bots: capture on arrival, because a
+// later quoted copy has no mediaKey and the original may never be
+// delivered again. Entries expire after ttlMs (default 30 minutes).
+function createViewOnceArchive(options = {}) {
+  const ttlMs = options.ttlMs || 30 * 60 * 1000;
+  const max = options.max || 1000;
+  const messages = new Map();
+  const bytes = new Map();
+  const prune = () => {
+    const now = Date.now();
+    for (const [id, entry] of messages) {
+      if (now - entry.storedAt > ttlMs) messages.delete(id);
+    }
+    for (const [id, entry] of bytes) {
+      if (now - entry.storedAt > ttlMs) bytes.delete(id);
+    }
+    while (messages.size > max) messages.delete(messages.keys().next().value);
+    while (bytes.size > max) bytes.delete(bytes.keys().next().value);
+  };
+  return {
+    archive(message) {
+      if (!message || !message.key || !message.key.id || !message.message) {
+        return false;
+      }
+      const info = getViewOnceMedia(message);
+      if (!info || !info.isViewOnce || info.quoted) return false;
+      let snapshot = message;
+      try {
+        snapshot = structuredClone(message);
+      } catch (err) {
+        snapshot = message;
+      }
+      messages.set(message.key.id, { message: snapshot, storedAt: Date.now() });
+      prune();
+      return true;
+    },
+    get(id) {
+      prune();
+      const entry = id ? messages.get(id) : null;
+      return entry ? entry.message : undefined;
+    },
+    setBytes(id, result) {
+      if (!id || !result || !Buffer.isBuffer(result.buffer)) return false;
+      bytes.set(id, { result, storedAt: Date.now() });
+      prune();
+      return true;
+    },
+    getBytes(id) {
+      prune();
+      const entry = id ? bytes.get(id) : null;
+      return entry ? entry.result : undefined;
+    },
+    get size() {
+      return messages.size;
+    },
+  };
+}
+
+// Downloads view-once media the moment it arrives and caches the
+// bytes in the archive, so a later ".vv" quote can be answered even
+// if WhatsApp strips or expires the original.
+async function captureViewOnce(message, options = {}) {
+  const archive = options.archive;
+  if (archive) archive.archive(message);
+  const result = await retrieveViewOnce(message, options);
+  if (archive && message && message.key) {
+    archive.setBytes(message.key.id, result);
+  }
+  return result;
+}
+
+// Requests a placeholder resend for a view-once stub and waits for
+// the recovered message, which Baileys emits as a messages.upsert
+// with requestId set. Resolves with the recovered message, or null
+// on timeout. If the built-in request fails (seen live: bad-request
+// from assertSessions across many linked devices), falls back to a
+// peer data operation relayed to the primary device only.
+async function requestViewOnceResend(sock, stub, options = {}) {
+  const timeoutMs = options.timeoutMs || 30000;
+  const key = stub && stub.key ? stub.key : stub;
+  if (!sock || !key || !key.id) {
+    throw new TypeError('requestViewOnceResend needs a socket and a message key');
+  }
+  const recovered = new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      sock.ev.off('messages.upsert', onUpsert);
+      resolve(null);
+    }, timeoutMs);
+    const onUpsert = ({ messages, requestId }) => {
+      for (const msg of messages || []) {
+        if (msg && msg.key && msg.key.id === key.id && msg.message) {
+          clearTimeout(timer);
+          sock.ev.off('messages.upsert', onUpsert);
+          resolve(msg);
+          return;
+        }
+      }
+      if (requestId) {
+        // A response for another request; keep waiting for ours.
+      }
+    };
+    sock.ev.on('messages.upsert', onUpsert);
+  });
+  try {
+    await sock.requestPlaceholderResend(key);
+  } catch (err) {
+    if (options.logger) {
+      options.logger.warn(
+        { err: err.message },
+        'placeholder resend failed, trying primary-device peer request'
+      );
+    }
+    const { proto } = require('@whiskeysockets/baileys');
+    const meId = sock.user && sock.user.id;
+    if (!meId) throw err;
+    const meUser = String(meId).split(':')[0].split('@')[0];
+    const meJid = meUser + '@s.whatsapp.net';
+    await sock.relayMessage(
+      meJid,
+      {
+        protocolMessage: {
+          peerDataOperationRequestMessage: {
+            placeholderMessageResendRequest: [{ messageKey: key }],
+            peerDataOperationRequestType:
+              proto.Message.PeerDataOperationRequestType
+                .PLACEHOLDER_MESSAGE_RESEND,
+          },
+          type: proto.Message.ProtocolMessage.Type
+            .PEER_DATA_OPERATION_REQUEST_MESSAGE,
+        },
+      },
+      {
+        participant: { jid: meJid },
+        additionalAttributes: {
+          category: 'peer',
+          push_priority: 'high_force',
+        },
+      }
+    );
+  }
+  return recovered;
+}

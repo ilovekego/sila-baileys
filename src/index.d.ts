@@ -104,6 +104,7 @@ export interface RetrieveViewOnceOptions {
   reuploadRequest?: (message: unknown) => Promise<unknown>;
   download?: (message: unknown) => Promise<Buffer>;
   store?: MessageStore;
+  archive?: ViewOnceArchive;
 }
 
 export interface MessageStore {
@@ -115,6 +116,29 @@ export interface MessageStore {
 
 export declare function createMessageStore(capacity?: number): MessageStore;
 
+export interface ViewOnceArchive {
+  archive(message: unknown): boolean;
+  get(id: string): unknown;
+  setBytes(id: string, result: RetrievedViewOnce): boolean;
+  getBytes(id: string): RetrievedViewOnce | undefined;
+  readonly size: number;
+}
+
+export declare function createViewOnceArchive(options?: {
+  ttlMs?: number;
+  max?: number;
+}): ViewOnceArchive;
+export declare function isViewOnceStub(message: unknown): boolean;
+export declare function captureViewOnce(
+  message: unknown,
+  options?: RetrieveViewOnceOptions
+): Promise<RetrievedViewOnce>;
+export declare function requestViewOnceResend(
+  sock: WASocket,
+  stub: unknown,
+  options?: { timeoutMs?: number; logger?: unknown }
+): Promise<unknown>;
+
 export interface SilaSocket extends WASocket {
   retrieveViewOnce(
     message: unknown,
@@ -125,6 +149,15 @@ export interface SilaSocket extends WASocket {
     options?: RetrieveViewOnceOptions
   ): Promise<RetrievedViewOnce>;
   isViewOnceMessage(message: unknown): boolean;
+  isViewOnceStub(message: unknown): boolean;
+  captureViewOnce(
+    message: unknown,
+    options?: RetrieveViewOnceOptions
+  ): Promise<RetrievedViewOnce>;
+  requestViewOnceResend(
+    stub: unknown,
+    options?: { timeoutMs?: number; logger?: unknown }
+  ): Promise<unknown>;
   sendCarousel(jid: string, options: CarouselOptions): Promise<unknown>;
   sendList(jid: string, options: ListOptions): Promise<unknown>;
   sendQuickReplies(jid: string, options: QuickRepliesOptions): Promise<unknown>;

@@ -232,3 +232,53 @@ test('message store is bounded', () => {
   assert.equal(store.has('A'), false);
   assert.equal(store.has('C'), true);
 });
+
+
+test('isViewOnceStub detects unavailable view-once stub', () => {
+  const stub = { key: { id: 'S1', isViewOnce: true }, messageStubType: 2 };
+  assert.equal(viewonce.isViewOnceStub(stub), true);
+  assert.equal(lib.isViewOnceStub(stub), true);
+  assert.equal(viewonce.isViewOnceStub(viewOnceImage('viewOnceMessage')), false);
+});
+
+test('archive captures original and bytes for later .vv', async () => {
+  const archive = viewonce.createViewOnceArchive();
+  const msg = viewOnceImage('viewOnceMessageV2');
+  msg.message.viewOnceMessageV2.message.imageMessage.mediaKey = Buffer.from('k');
+  const out = await viewonce.captureViewOnce(msg, {
+    archive,
+    download: async () => Buffer.from('bytes'),
+  });
+  assert.equal(out.buffer.toString(), 'bytes');
+  assert.ok(archive.get('ABC'));
+  const quoted = {
+    key: { id: 'VV9' },
+    message: { extendedTextMessage: { text: '.vv', contextInfo: {
+      stanzaId: 'ABC',
+      quotedMessage: { viewOnceMessageV2: { message: { imageMessage: { mimetype: 'image/jpeg' } } } },
+    } } },
+  };
+  const again = await viewonce.retrieveViewOnce(quoted, { archive });
+  assert.equal(again.buffer.toString(), 'bytes');
+});
+
+test('requestViewOnceResend resolves recovered upsert', async () => {
+  const { EventEmitter } = require('node:events');
+  const ev = new EventEmitter();
+  const sock = {
+    ev,
+    user: { id: '254700000000:1@s.whatsapp.net' },
+    requestPlaceholderResend: async () => 'PDO1',
+  };
+  const promise = viewonce.requestViewOnceResend(
+    sock,
+    { key: { id: 'S1', remoteJid: '254711111111@s.whatsapp.net', isViewOnce: true } },
+    { timeoutMs: 1000 }
+  );
+  ev.emit('messages.upsert', {
+    requestId: 'PDO1',
+    messages: [{ key: { id: 'S1' }, message: { imageMessage: {} } }],
+  });
+  const recovered = await promise;
+  assert.equal(recovered.key.id, 'S1');
+});

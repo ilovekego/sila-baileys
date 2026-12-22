@@ -203,3 +203,32 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
   }
 });
 ```
+
+For production bots, capture on arrival instead. `createViewOnceArchive`
+keeps the original message and the downloaded bytes for 30 minutes, so a
+later ".vv" quote is answered from the archive even after WhatsApp strips
+or expires the original:
+
+```js
+const { createViewOnceArchive } = require('sila-baileys');
+const archive = createViewOnceArchive();
+
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  for (const msg of messages) {
+    if (sock.isViewOnceMessage(msg)) {
+      await sock.captureViewOnce(msg, { archive });
+    }
+    if (sock.isViewOnceStub(msg)) {
+      // WhatsApp did not fan the media out to this companion device.
+      // Ask the primary phone to resend it; it may decline view-once.
+      const recovered = await sock.requestViewOnceResend(msg);
+      if (recovered) await sock.captureViewOnce(recovered, { archive });
+    }
+  }
+});
+```
+
+A view-once stub (`key.isViewOnce` set, no message content) means
+WhatsApp withheld the media from this companion device. The placeholder
+resend request is the only recovery route, and the primary phone decides
+whether to honour it for view-once media.
