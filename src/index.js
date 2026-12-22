@@ -20,9 +20,25 @@ const viewonce = require('./viewonce');
 // registered with WhatsApp when the device pairs, so changing the
 // browser option on an already-paired session does not change the
 // registered identity: re-pair with a fresh session to switch.
+//
+// The tuple shape matters. Registration derives the companion
+// platformType from browser[1] (validate-connection
+// generateRegistrationNode: getPlatformType(config.browser[1])), and
+// the fork identity proven to receive view-once originals is
+// [browser, 'Android', ''], putting 'Android' in browser[1]. Upstream
+// has no ANDROID entry in DeviceProps.PlatformType, so without the
+// alias below getPlatformType('Android') falls back to DESKTOP and
+// WhatsApp registers a desktop companion that only gets stubs. The
+// alias maps ANDROID to ANDROID_PHONE (16), the same mapping the
+// fork applies in its own getPlatformType.
+const platformType = baileys.proto.DeviceProps.PlatformType;
+if (platformType.ANDROID === undefined) {
+  platformType.ANDROID = platformType.ANDROID_PHONE;
+}
+
 const Browsers = {
   ...baileys.Browsers,
-  android: (browser = 'Chrome') => ['Android', browser, '13'],
+  android: (browser = 'Chrome') => [browser, 'Android', ''],
 };
 
 const VIEW_ONCE_BROWSER = Browsers.android('Chrome');

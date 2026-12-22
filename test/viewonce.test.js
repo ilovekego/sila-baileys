@@ -284,23 +284,31 @@ test('requestViewOnceResend resolves recovered upsert', async () => {
 });
 
 test('Browsers.android gives the Android identity view-once needs', () => {
-  assert.deepEqual(lib.Browsers.android('Chrome'), ['Android', 'Chrome', '13']);
-  assert.deepEqual(lib.Browsers.android(), ['Android', 'Chrome', '13']);
+  assert.deepEqual(lib.Browsers.android('Chrome'), ['Chrome', 'Android', '']);
+  assert.deepEqual(lib.Browsers.android(), ['Chrome', 'Android', '']);
   // Upstream identities still pass through unchanged.
   assert.deepEqual(lib.Browsers.ubuntu('Chrome'), ['Ubuntu', 'Chrome', '22.04.4']);
-  assert.deepEqual(lib.VIEW_ONCE_BROWSER, ['Android', 'Chrome', '13']);
+  assert.deepEqual(lib.VIEW_ONCE_BROWSER, ['Chrome', 'Android', '']);
 });
 
 test('silaSocketOptions sets the Android identity and passes options through', () => {
   const auth = { creds: {} };
   const config = lib.silaSocketOptions({ auth, syncFullHistory: false });
-  assert.deepEqual(config.browser, ['Android', 'Chrome', '13']);
+  assert.deepEqual(config.browser, ['Chrome', 'Android', '']);
   assert.equal(config.auth, auth);
   assert.equal(config.syncFullHistory, false);
   // An explicit browser wins, and mutating a returned tuple is safe.
   const custom = lib.silaSocketOptions({ browser: ['Ubuntu', 'Chrome', '22.04.4'] });
   assert.deepEqual(custom.browser, ['Ubuntu', 'Chrome', '22.04.4']);
-  config.browser[0] = 'Mutated';
-  assert.deepEqual(lib.VIEW_ONCE_BROWSER, ['Android', 'Chrome', '13']);
-  assert.deepEqual(lib.silaSocketOptions().browser, ['Android', 'Chrome', '13']);
+  config.browser[1] = 'Mutated';
+  assert.deepEqual(lib.VIEW_ONCE_BROWSER, ['Chrome', 'Android', '']);
+  assert.deepEqual(lib.silaSocketOptions().browser, ['Chrome', 'Android', '']);
+});
+
+test('Android identity registers as ANDROID_PHONE platformType', () => {
+  // Registration derives platformType from browser[1]; upstream has no
+  // ANDROID enum entry, so SILA Baileys aliases it to ANDROID_PHONE.
+  const { proto, getPlatformId } = lib;
+  assert.equal(proto.DeviceProps.PlatformType.ANDROID, proto.DeviceProps.PlatformType.ANDROID_PHONE);
+  assert.equal(getPlatformId(lib.VIEW_ONCE_BROWSER[1]), String(proto.DeviceProps.PlatformType.ANDROID_PHONE));
 });
