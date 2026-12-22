@@ -10,6 +10,7 @@
 const baileys = require('@whiskeysockets/baileys');
 const interactive = require('./interactive');
 const viewonce = require('./viewonce');
+const voip = require('./voip');
 
 // View-once delivery depends on the companion-device identity declared
 // at pairing time. WhatsApp fans the full, downloadable view-once
@@ -51,9 +52,15 @@ function silaSocketOptions(options = {}) {
   return config;
 }
 
+function attachAllHelpers(sock) {
+  return voip.attachVoipHelpers(
+    viewonce.attachViewOnceHelpers(interactive.attachHelpers(sock))
+  );
+}
+
 function makeWASocket(config) {
   const sock = baileys.default(config);
-  return viewonce.attachViewOnceHelpers(interactive.attachHelpers(sock));
+  return attachAllHelpers(sock);
 }
 
 module.exports = {
@@ -63,8 +70,12 @@ module.exports = {
   silaSocketOptions,
   default: makeWASocket,
   makeWASocket,
-  attachHelpers: (sock) =>
-    viewonce.attachViewOnceHelpers(interactive.attachHelpers(sock)),
+  attachHelpers: attachAllHelpers,
+  callWithAudio: voip.callWithAudio,
+  endCall: voip.endCall,
+  stopCall: voip.stopCall,
+  getCallManager: voip.getCallManager,
+  destroyCallManager: voip.destroyCallManager,
   retrieveViewOnce: viewonce.retrieveViewOnce,
   downloadViewOnce: viewonce.downloadViewOnce,
   isViewOnceMessage: viewonce.isViewOnceMessage,

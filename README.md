@@ -257,3 +257,82 @@ the only recovery route for that message, and the primary phone
 decides whether to honour it for view-once media; pairing with the
 Android identity above is the recommended setup for receiving
 originals in full.
+
+## Voice calls with audio (optional)
+
+`sock.callWithAudio(jid, audioSource, options)` places a 1:1 WhatsApp
+voice call and plays audio into it: a file path, a URL, or a readable
+stream, anything FFmpeg can read. That is the ".call plays the full
+song" shape: fetch the song however you like, then hand the file or
+stream to the call.
+
+Calls run on [baileys-voip](https://www.npmjs.com/package/baileys-voip),
+which is an optional peer dependency, not a bundled dependency. Normal
+installs stay light and every other helper works without it; the VoIP
+module is loaded lazily on the first call, and a missing install fails
+with a clear error naming the install command.
+
+```bash
+npm install baileys-voip node-datachannel
+```
+
+Requirements for calls:
+
+- Node >= 20 (baileys-voip is ESM-only).
+- FFmpeg on `PATH` (or `FFMPEG_PATH`) for anything other than raw PCM.
+- `node-datachannel` for the default media-relay dialer. A session
+  paired with an Android identity (see view-once above) gets relays the
+  datachannel dialer cannot reach; pass `{ dialer: 'udp' }` for those,
+  which needs no `node-datachannel`.
+- A baileys ^7.2.0 socket. baileys-voip peer-depends on `baileys`
+  ^7.2.0 and needs socket surface (`signalRepository.lidMapping`,
+  `getStatus`, and friends) that the socket bundled here
+  (`@whiskeysockets/baileys` 6.7.24) does not expose yet, so
+  `callWithAudio` on a bundled socket fails up front with a clear
+  incompatible-socket error instead of crashing inside the call engine.
+  Attach the helpers to a Baileys 7 socket to place calls today:
+
+```js
+const makeWASocket = require('baileys').default;
+const { attachHelpers } = require('sila-baileys');
+
+const sock = attachHelpers(makeWASocket({ auth: state }));
+
+// Resolves once the call is answered and playback has started.
+const handle = await sock.callWithAudio('254700000000', './song.mp3', {
+  ringingTimeoutMs: 45000, // default; unanswered calls hang up and reject
+  onStateChange: (from, to) => console.log(from.status, '->', to.status),
+});
+
+// handle.done resolves when the song ends (the call hangs up then) or
+// the call ends; it rejects on a playback error.
+const result = await handle.done; // { reason: 'audio-ended' | 'call-ended' | 'local-hangup' }
+```
+
+For a bot command that should only return after the full song, pass
+`waitForEnd: true` and `callWithAudio` itself awaits the end:
+
+```js
+await sock.callWithAudio(jid, songStream, { waitForEnd: true });
+```
+
+Options: `ringingTimeoutMs` (alias `timeoutMs`, default 45000),
+`hangupOnAudioEnd` (default `true`; set `false` to leave the call up
+after the audio), `waitForEnd`, `volume`, `inputType` (`'arbitrary'`
+default, or `'raw'` for s16le mono 16 kHz PCM), `metadata`, `dialer`
+(`'node-datachannel'`, `'udp'`, or `'browser'`) or a raw `dialRelay`,
+and `onStateChange` / `onPlayerStateChange` / `onError` callbacks. The
+handle exposes the raw baileys-voip `call`, `player`, `manager`, and
+`resource` for anything else (for example `call.receiver` for the other
+side's audio, or `call.setMuted(true)`).
+
+Stop a call early with `handle.hangup()` (aliases `handle.stop()`,
+`handle.end()`), or from anywhere with `sock.endCall()` /
+`sock.stopCall()`. The standalone forms `callWithAudio(sock, jid,
+audioSource, options)`, `endCall(sock)`, `getCallManager(sock)`, and
+`destroyCallManager(sock)` are exported as well. One call manager is
+cached per socket, because it taps the socket's call stanzas.
+
+A bare phone number is accepted and normalized to
+`<number>@s.whatsapp.net`; `@lid` user jids work too. Group jids are
+rejected: this helper places 1:1 calls.

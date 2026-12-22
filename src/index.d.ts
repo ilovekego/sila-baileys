@@ -165,6 +165,79 @@ export declare function requestViewOnceResend(
   options?: { timeoutMs?: number; logger?: unknown }
 ): Promise<unknown>;
 
+
+export type CallAudioSource = string | NodeJS.ReadableStream | unknown;
+
+export interface CallWithAudioOptions {
+  /** Milliseconds to wait for the call to be answered. Default 45000. */
+  ringingTimeoutMs?: number;
+  /** Alias for ringingTimeoutMs. */
+  timeoutMs?: number;
+  /** Hang up when the audio ends. Default true. */
+  hangupOnAudioEnd?: boolean;
+  /** Resolve only after the audio ends or the call ends. Default false. */
+  waitForEnd?: boolean;
+  /** Playback volume; enables inline volume on the resource. */
+  volume?: number;
+  inlineVolume?: boolean;
+  /** Passed to baileys-voip createAudioResource: "arbitrary" (default) or "raw". */
+  inputType?: string;
+  metadata?: unknown;
+  /** "node-datachannel" (default), "udp" for Android-identity logins, or "browser". */
+  dialer?: 'node-datachannel' | 'udp' | 'browser';
+  /** A baileys-voip RelayDialer; overrides dialer. */
+  dialRelay?: unknown;
+  playerOptions?: unknown;
+  forceNewManager?: boolean;
+  skipCompatCheck?: boolean;
+  /** Inject the baileys-voip module (tests, custom builds). */
+  voip?: unknown;
+  loadVoip?: () => Promise<unknown>;
+  onStateChange?: (from: unknown, to: unknown, call: unknown) => void;
+  onPlayerStateChange?: (from: unknown, to: unknown, player: unknown) => void;
+  onError?: (error: Error) => void;
+  onManagerError?: (error: Error) => void;
+}
+
+export interface CallWithAudioResult {
+  reason: 'audio-ended' | 'call-ended' | 'local-hangup';
+  call: unknown;
+  player: unknown;
+  endReason?: unknown;
+  callLeftUp?: boolean;
+}
+
+export interface CallWithAudioHandle {
+  /** The baileys-voip Call (state, receiver, hangup, events). */
+  call: unknown;
+  /** The baileys-voip AudioPlayer. */
+  player: unknown;
+  /** The baileys-voip CallManager for this socket. */
+  manager: unknown;
+  resource: unknown;
+  state: unknown;
+  status: string;
+  /** Resolves when the audio or the call ends; rejects on playback error. */
+  done: Promise<CallWithAudioResult>;
+  hangup(): Promise<void>;
+  stop(): Promise<void>;
+  end(): Promise<void>;
+}
+
+export declare function callWithAudio(
+  sock: WASocket,
+  jid: string,
+  audioSource: CallAudioSource,
+  options?: CallWithAudioOptions
+): Promise<CallWithAudioHandle>;
+export declare function endCall(sock: WASocket): Promise<boolean>;
+export declare function stopCall(sock: WASocket): Promise<boolean>;
+export declare function getCallManager(
+  sock: WASocket,
+  options?: CallWithAudioOptions
+): Promise<unknown>;
+export declare function destroyCallManager(sock: WASocket): Promise<void>;
+
 export interface SilaSocket extends WASocket {
   retrieveViewOnce(
     message: unknown,
@@ -190,6 +263,15 @@ export interface SilaSocket extends WASocket {
   sendButtons(jid: string, options: ButtonsOptions): Promise<unknown>;
   sendCopyButton(jid: string, options: CopyButtonOptions): Promise<unknown>;
   sendUrlButton(jid: string, options: UrlButtonOptions): Promise<unknown>;
+  callWithAudio(
+    jid: string,
+    audioSource: CallAudioSource,
+    options?: CallWithAudioOptions
+  ): Promise<CallWithAudioHandle>;
+  endCall(): Promise<boolean>;
+  stopCall(): Promise<boolean>;
+  getCallManager(options?: CallWithAudioOptions): Promise<unknown>;
+  destroyCallManager(): Promise<void>;
 }
 
 export declare function makeWASocket(
