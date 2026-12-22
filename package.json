@@ -11,7 +11,8 @@
       "default": "./src/index.js",
       "require": "./src/index.js",
       "types": "./src/index.d.ts"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "src",
