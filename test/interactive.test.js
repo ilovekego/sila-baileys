@@ -138,6 +138,9 @@ test('send helpers relay with biz native_flow node', async () => {
   for (const item of relayed) {
     assert.equal(item.options.additionalNodes[0].tag, 'biz');
     assert.ok(item.options.messageId);
+    // cta_copy is dropped by the client below native_flow version 9.
+    const nativeFlow = item.options.additionalNodes[0].content[0].content[0];
+    assert.equal(nativeFlow.attrs.v, '9');
   }
 });
 

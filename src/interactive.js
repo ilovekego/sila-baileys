@@ -253,7 +253,10 @@ const BIZ_NATIVE_FLOW_NODE = {
     {
       tag: 'interactive',
       attrs: { type: 'native_flow', v: '1' },
-      content: [{ tag: 'native_flow', attrs: { v: '2', name: 'mixed' } }],
+      // Version 9: newer button types (cta_copy) are gated on the
+      // native_flow version; at version 2 the client silently drops
+      // the copy button while url/quick_reply/list still render.
+      content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }],
     },
   ],
 };
