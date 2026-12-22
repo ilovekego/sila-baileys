@@ -156,14 +156,13 @@ see the LICENSE file for attribution.
 ## View-once media
 
 Pair with an Android companion identity. WhatsApp decides view-once
-delivery from the identity declared when the device pairs: an
-Android-identity companion receives the full, downloadable view-once
-original, while a desktop identity (the upstream default,
-`Browsers.ubuntu('Chrome')`) receives only a stub with no media
+delivery from the identity declared when the device pairs: in our
+tests a desktop identity (the upstream default,
+`Browsers.ubuntu('Chrome')`) received only a stub with no media
 content, and no download helper can recover media that was never
-delivered. Upstream Baileys has no Android identity, so SILA Baileys
-adds `Browsers.android`, plus `silaSocketOptions()` which sets it for
-you:
+delivered. An Android identity is the pairing mode other bots use to
+receive the full original, so SILA Baileys adds `Browsers.android`,
+plus `silaSocketOptions()` which sets it for you:
 
 ```js
 const { makeWASocket, silaSocketOptions } = require('sila-baileys');
@@ -176,7 +175,7 @@ The identity is registered with WhatsApp at pairing time. Changing
 the `browser` option on an already-paired session does not change the
 registered identity, so a bot paired as a desktop device must re-pair
 with a fresh session (back up the old session first) before view-once
-originals start arriving.
+originals can arrive in full.
 
 Retrieve view-once photos and videos when they are received.
 `retrieveViewOnce` recognises the `viewOnceMessage`,
@@ -256,4 +255,5 @@ WhatsApp withheld the media from this companion device, which is what
 a desktop-identity pairing gets. The placeholder resend request is
 the only recovery route for that message, and the primary phone
 decides whether to honour it for view-once media; pairing with the
-Android identity above is what makes future originals arrive in full.
+Android identity above is the recommended setup for receiving
+originals in full.
