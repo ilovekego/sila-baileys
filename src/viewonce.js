@@ -409,7 +409,20 @@ async function captureViewOnce(message, options = {}) {
 // peer data operation relayed to the primary device only.
 async function requestViewOnceResend(sock, stub, options = {}) {
   const timeoutMs = options.timeoutMs || 30000;
-  const key = stub && stub.key ? stub.key : stub;
+  const rawKey = stub && stub.key ? stub.key : stub;
+  // Normalize the key the way the primary phone stored it: fromMe is
+  // always a boolean, and participant only exists for group chats.
+  // A quoted .vv stub built from contextInfo otherwise carries
+  // fromMe undefined plus a DM participant, which does not match
+  // the original message key.
+  const key = rawKey && {
+    id: rawKey.id,
+    remoteJid: rawKey.remoteJid,
+    fromMe: Boolean(rawKey.fromMe),
+  };
+  if (key && rawKey.participant && String(rawKey.remoteJid || '').endsWith('@g.us')) {
+    key.participant = rawKey.participant;
+  }
   if (!sock || !key || !key.id) {
     throw new TypeError('requestViewOnceResend needs a socket and a message key');
   }
@@ -462,7 +475,10 @@ async function requestViewOnceResend(sock, stub, options = {}) {
         },
       },
       {
-        participant: { jid: meJid },
+        // Primary device is device 0; naming it explicitly keeps
+        // relayMessage from fanning out to every linked device,
+        // where one stale session fails the whole request.
+        participant: { jid: meUser + ':0@s.whatsapp.net' },
         additionalAttributes: {
           category: 'peer',
           push_priority: 'high_force',
