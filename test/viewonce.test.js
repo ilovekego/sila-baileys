@@ -239,6 +239,22 @@ test('isViewOnceStub detects unavailable view-once stub', () => {
   assert.equal(viewonce.isViewOnceStub(stub), true);
   assert.equal(lib.isViewOnceStub(stub), true);
   assert.equal(viewonce.isViewOnceStub(viewOnceImage('viewOnceMessage')), false);
+  // DM stub shape seen live 2026-12-23: empty wrapper, no media inside.
+  const dmStub = {
+    key: { id: 'S2', isViewOnce: true },
+    message: { viewOnceMessage: { message: {} } },
+  };
+  assert.equal(viewonce.isViewOnceStub(dmStub), true);
+  const stripped = {
+    key: { id: 'S3', isViewOnce: true },
+    message: { viewOnceMessage: { message: { imageMessage: { mimetype: 'image/jpeg' } } } },
+  };
+  assert.equal(viewonce.isViewOnceStub(stripped), true);
+  const full = viewOnceImage('viewOnceMessage');
+  full.key.isViewOnce = true;
+  full.message.viewOnceMessage.message.imageMessage.mediaKey = Buffer.from('k');
+  full.message.viewOnceMessage.message.imageMessage.url = 'https://example.invalid/x';
+  assert.equal(viewonce.isViewOnceStub(full), false);
 });
 
 test('archive captures original and bytes for later .vv', async () => {

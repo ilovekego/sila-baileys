@@ -316,16 +316,21 @@ module.exports = {
 };
 
 // A view-once stub is how WhatsApp delivers view-once media to a
-// companion device it will not fan the media out to: no message
-// content, key.isViewOnce set, stub type CIPHERTEXT (2). The only
-// recovery route is a placeholder resend request to the primary
-// phone; the phone may or may not honour it for view-once media.
+// companion device it will not fan the media out to. Two shapes seen
+// live: no message content at all (key.isViewOnce set, stub type
+// CIPHERTEXT 2), and an empty viewOnceMessage wrapper whose inner
+// message carries no media (DM delivery, 2026-12-23: contentKeys
+// [viewOnceMessage], hasMediaKey false, hasUrl false, while group
+// view-once arrived full). The only recovery route is a placeholder
+// resend request to the primary phone; the phone may or may not
+// honour it for view-once media.
 function isViewOnceStub(message) {
+  if (!message || !message.key || !message.key.isViewOnce) return false;
+  if (!message.message) return true;
+  const info = getViewOnceMedia(message);
   return Boolean(
-    message &&
-      message.key &&
-      message.key.isViewOnce &&
-      !message.message
+    info === null ||
+      (info.isViewOnce && !info.quoted && !info.hasMediaKey && !info.hasUrl)
   );
 }
 
