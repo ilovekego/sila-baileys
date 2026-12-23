@@ -218,6 +218,7 @@ test('callWithAudio places, waits for active, plays, hangs up on audio end', asy
   const states = [];
   const handle = await sock.callWithAudio('254700000000', './song.mp3', {
     voip,
+    audioProcessing: 'none',
     onStateChange: (from, to) => states.push(to.status),
   });
   assert.deepEqual(seen.placed, [
@@ -247,6 +248,7 @@ test('waitForEnd resolves only after the audio ends (full song)', async () => {
   const pending = lib
     .callWithAudio(sock, '254700000000@s.whatsapp.net', 'https://example.com/song.mp3', {
       voip,
+      audioProcessing: 'none',
       waitForEnd: true,
     })
     .then((handle) => {
@@ -312,13 +314,13 @@ test('call ending before answer rejects fast, no resource built', async () => {
 test('endCall hangs up the current call; manager is cached per socket', async () => {
   const { voip, seen } = fakeVoip();
   const sock = lib.attachHelpers(fakeSock());
-  const first = await sock.callWithAudio('254700000000', './a.mp3', { voip });
+  const first = await sock.callWithAudio('254700000000', './a.mp3', { voip, audioProcessing: 'none' });
   assert.equal(await sock.endCall(), true);
   assert.equal(seen.call.hungUp, true);
   assert.equal((await first.done).reason, 'local-hangup');
   assert.equal(await sock.endCall(), false);
 
-  const second = await sock.callWithAudio('254700000000', './b.mp3', { voip });
+  const second = await sock.callWithAudio('254700000000', './b.mp3', { voip, audioProcessing: 'none' });
   assert.equal(seen.managers, 1);
   await second.stop();
   await sock.destroyCallManager();
@@ -344,6 +346,7 @@ test('udp dialer is passed to createCallManager', async () => {
   const { voip, seen } = fakeVoip();
   const handle = await lib.callWithAudio(fakeSock(), '254700000000', './song.mp3', {
     voip,
+    audioProcessing: 'none',
     dialer: 'udp',
   });
   assert.deepEqual(seen.managerOpts, [{ dialRelay: 'udp-dialer' }]);
@@ -367,6 +370,7 @@ test('callWithVideo places a video call and plays audio plus 720p video', async 
   const sock = lib.attachHelpers(fakeSock());
   const handle = await sock.callWithVideo('254700000000', './clip.mp4', {
     voip,
+    audioProcessing: 'none',
     fps: 25,
   });
   assert.deepEqual(seen.placed, [
@@ -399,4 +403,106 @@ test('callWithVideo validates source and dimensions', async () => {
     lib.callWithVideo(fakeSock(), '254700000000', './clip.mp4', { voip, width: 1279 }),
     (err) => err.code === 'SILA_VOIP_BAD_OPTION'
   );
+});
+
+
+test('enhanced audio processing is the default and masters to raw PCM', async () => {
+  const filter = voipHelper.buildCallAudioFilter();
+  assert.match(filter, /pan=mono\|c0=0\.5\*c0\+0\.5\*c1/);
+  assert.match(filter, /highpass=f=65/);
+  assert.match(filter, /lowpass=f=7800/);
+  assert.match(filter, /loudnorm=I=-14:TP=-1\.5:LRA=11/);
+  assert.match(filter, /aresample=16000:resampler=soxr/);
+  assert.match(filter, /alimiter=limit=0\.8414/);
+  assert.match(
+    voipHelper.buildCallAudioFilter({ loudnessLufs: -16, truePeakDb: -2 }),
+    /loudnorm=I=-16:TP=-2/
+  );
+  const { voip, seen } = fakeVoip();
+  const handle = await lib.callWithAudio(fakeSock(), '254700000000', './song.mp3', { voip });
+  // Resource is fed a mastered raw PCM stream, not the raw file.
+  assert.equal(seen.resources[0].opts.inputType, 'raw');
+  assert.equal(typeof seen.resources[0].source.pipe, 'function');
+  seen.resources[0].source.destroy();
+  await handle.hangup();
+});
+
+test('audioProcessing none and raw input pass through untouched', async () => {
+  const { voip, seen } = fakeVoip();
+  const handle = await lib.callWithAudio(fakeSock(), '254700000000', './song.mp3', {
+    voip,
+    audioProcessing: 'none',
+  });
+  assert.equal(seen.resources[0].source, './song.mp3');
+  assert.equal(seen.resources[0].opts.inputType, undefined);
+  await handle.hangup();
+  await assert.rejects(
+    lib.callWithAudio(fakeSock(), '254700000000', './song.mp3', {
+      voip,
+      audioProcessing: 'loud',
+    }),
+    (err) => err.code === 'SILA_VOIP_BAD_OPTION'
+  );
+  await assert.rejects(
+    lib.callWithAudio(fakeSock(), '254700000000', './song.mp3', {
+      voip,
+      loudnessLufs: 0,
+    }),
+    (err) => err.code === 'SILA_VOIP_BAD_OPTION'
+  );
+});
+
+test('callWithVideo accepts a separately prepared audio track', async () => {
+  const { voip, seen } = fakeVoip();
+  const handle = await lib.callWithVideo(fakeSock(), '254700000000', './clip.mp4', {
+    voip,
+    audioSource: './clip.pcm',
+    audioInputType: 'raw',
+  });
+  assert.equal(seen.resources[0].source, './clip.pcm');
+  assert.equal(seen.resources[0].opts.inputType, 'raw');
+  assert.equal(seen.videoResources[0].source, './clip.mp4');
+  await handle.hangup();
+});
+
+test('callWithVideo holds audio until first video frames are ready', async () => {
+  const { voip, seen } = fakeVoip();
+  const order = [];
+  const origVideo = voip.createVideoResource;
+  voip.createVideoResource = (source, opts) => {
+    const resource = origVideo(source, opts);
+    resource.readable = false;
+    setTimeout(() => { resource.readable = true; }, 120);
+    return resource;
+  };
+  const origAudioPlayer = voip.createAudioPlayer;
+  voip.createAudioPlayer = () => {
+    const player = origAudioPlayer();
+    const play = player.play.bind(player);
+    player.play = (resource) => { order.push(['audio', Date.now()]); play(resource); };
+    return player;
+  };
+  const origVideoPlayer = voip.createVideoPlayer;
+  voip.createVideoPlayer = () => {
+    const player = origVideoPlayer();
+    const play = player.play.bind(player);
+    player.play = (resource) => { order.push(['video', Date.now()]); play(resource); };
+    return player;
+  };
+  const started = Date.now();
+  const handle = await lib.callWithVideo(fakeSock(), '254700000000', './clip.mp4', {
+    voip,
+    audioSource: './clip.pcm',
+    audioInputType: 'raw',
+    fps: 29.97,
+  });
+  // Both players started only after the video resource was readable,
+  // video first, in the same tick.
+  assert.equal(order.length, 2);
+  assert.equal(order[0][0], 'video');
+  assert.equal(order[1][0], 'audio');
+  assert.ok(order[0][1] - started >= 100, 'audio held for video buffering');
+  assert.ok(order[1][1] - order[0][1] < 50, 'audio and video start together');
+  assert.equal(seen.videoResources[0].opts.fps, 29.97);
+  await handle.hangup();
 });

@@ -182,6 +182,19 @@ export interface CallWithAudioOptions {
   inlineVolume?: boolean;
   /** Passed to baileys-voip createAudioResource: "arbitrary" (default) or "raw". */
   inputType?: string;
+  /**
+   * "enhanced" (default) masters arbitrary sources for the 16 kHz
+   * mono MLow call boundary: stereo downmix, band-limit, loudnorm,
+   * soxr resample, limiter. "none" is the plain decode. Raw PCM and
+   * prebuilt resources are never reprocessed.
+   */
+  audioProcessing?: 'enhanced' | 'none';
+  /** Loudness target for enhanced processing. Default -14 LUFS. */
+  loudnessLufs?: number;
+  /** True-peak ceiling for enhanced processing. Default -1.5 dBTP. */
+  truePeakDb?: number;
+  /** Override the whole FFmpeg filter chain for enhanced processing. */
+  audioFilter?: string;
   metadata?: unknown;
   /** "node-datachannel" (default), "udp" for Android-identity logins, or "browser". */
   dialer?: 'node-datachannel' | 'udp' | 'browser';
@@ -210,6 +223,10 @@ export interface CallWithVideoOptions extends CallWithAudioOptions {
   bitrate?: number;
   keyframeInterval?: number;
   videoInputType?: string;
+  /** Separately prepared audio track (e.g. pre-mastered raw PCM). */
+  audioSource?: CallAudioSource;
+  /** Input type for audioSource: "arbitrary" or "raw". */
+  audioInputType?: string;
   videoPlayerOptions?: unknown;
   onVideoPlayerStateChange?: (from: unknown, to: unknown, player: unknown) => void;
 }
@@ -262,6 +279,61 @@ export declare function getCallManager(
   options?: CallWithAudioOptions
 ): Promise<unknown>;
 export declare function destroyCallManager(sock: WASocket): Promise<void>;
+/** The FFmpeg filter chain used to master audio for WhatsApp calls. */
+export declare function buildCallAudioFilter(options?: CallWithAudioOptions): string;
+/** Decode + master a source to raw s16le mono 16 kHz PCM. */
+export declare function createEnhancedAudioStream(
+  source: string | NodeJS.ReadableStream,
+  options?: CallWithAudioOptions
+): NodeJS.ReadableStream;
+
+export interface AutoViewStatusOptions {
+  /** Pacing between receipts in ms (default 1000). Pacing delays, never skips. */
+  delayMs?: number;
+  /** Optional reaction emoji sent after viewing; default off. */
+  react?: string | null;
+  reactDelayMs?: number;
+  /** Statuses older than this are not receipted (default 24h). */
+  maxAgeMs?: number;
+  maxRetries?: number;
+  onView?: (info: { participant: string; statusId: string; viewed: number }) => void;
+  onError?: (error: Error, job: unknown) => void;
+  logger?: unknown;
+}
+
+export interface AutoViewStatusStats {
+  received: number;
+  queued: number;
+  viewed: number;
+  reacted: number;
+  duplicates: number;
+  skippedOwn: number;
+  skippedAuxiliary: number;
+  skippedExpired: number;
+  unresolved: number;
+  receiptFailures: number;
+  sessionRecreations: number;
+  lastViewedAt: number | null;
+  lastFreshInboundAt: number | null;
+  freshInbound: number;
+  pending: number;
+  paused: boolean;
+}
+
+export interface AutoViewStatusHandle {
+  stop(): void;
+  stats(): AutoViewStatusStats;
+  enqueue(message: unknown): boolean;
+}
+
+export declare function autoViewStatus(
+  sock: WASocket,
+  options?: AutoViewStatusOptions
+): AutoViewStatusHandle;
+export declare function resolveStatusParticipant(
+  key: unknown,
+  sock: WASocket
+): Promise<string | null>;
 
 export interface SilaSocket extends WASocket {
   retrieveViewOnce(
@@ -300,6 +372,7 @@ export interface SilaSocket extends WASocket {
   ): Promise<CallWithAudioHandle>;
   endCall(): Promise<boolean>;
   stopCall(): Promise<boolean>;
+  autoViewStatus(options?: AutoViewStatusOptions): AutoViewStatusHandle;
   getCallManager(options?: CallWithAudioOptions): Promise<unknown>;
   destroyCallManager(): Promise<void>;
 }

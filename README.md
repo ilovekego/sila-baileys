@@ -148,6 +148,30 @@ await sock.sendUrlButton(jid, {
 - If a carousel card image cannot be uploaded, the card falls back to a
   text header instead of failing the whole message.
 
+## Status autoview
+
+```js
+const status = sock.autoViewStatus();
+console.log(status.stats()); // viewed, pending, lastFreshInboundAt, ...
+status.stop();
+```
+
+Every incoming status is queued and viewed; there is no rate cap
+that skips statuses. Receipts are paced (1s apart by default,
+`delayMs`) but pacing only delays. Receipts are addressed to the
+publisher's phone JID only: a status receipt sent to an `@lid`
+participant is malformed for WhatsApp status ack routing and can
+kill the socket, so LID-only publishers are resolved through the
+LID mapping and retried later instead of being receipted wrong.
+The publisher's Signal session is asserted before the receipt, and
+force-recreated once after a receipt failure, which keeps Bad MAC
+and "No matching sessions" errors near zero without deleting any
+session files. Duplicates from history redelivery are deduped.
+`stats()` also tracks fresh inbound activity, so a connected but
+zombie socket (no fresh inbound) is visible in one call. Pass
+`react: '<emoji>'` to also react to each viewed status.
+
+
 ## License
 
 MIT. SILA Baileys builds on Baileys by WhiskeySockets, also MIT licensed;
@@ -316,6 +340,20 @@ For a bot command that should only return after the full song, pass
 await sock.callWithAudio(jid, songStream, { waitForEnd: true });
 ```
 
+Audio quality: a WhatsApp call is 16 kHz mono through MLow,
+WhatsApp's speech codec, so stereo and anything above ~8 kHz cannot
+survive it. By default (`audioProcessing: 'enhanced'`) arbitrary
+sources are mastered for that boundary before the codec sees them:
+0.5/0.5 stereo downmix, 65 Hz highpass / 7.8 kHz lowpass, a small
+presence lift, EBU R128 loudnorm to -14 LUFS with a -1.5 dBTP
+ceiling (`loudnessLufs` / `truePeakDb`), soxr resample to 16 kHz,
+and a lookahead limiter so nothing clips. `audioProcessing: 'none'`
+restores the plain decode, `audioFilter` overrides the whole
+FFmpeg chain, and raw PCM / prebuilt resources are never
+reprocessed. `buildCallAudioFilter(options)` and
+`createEnhancedAudioStream(source, options)` are exported for
+pre-mastering a file before dialling.
+
 Options: `ringingTimeoutMs` (alias `timeoutMs`, default 45000),
 `hangupOnAudioEnd` (default `true`; set `false` to leave the call up
 after the audio), `waitForEnd`, `volume`, `inputType` (`'arbitrary'`
@@ -346,7 +384,9 @@ It defaults to 1280x720 at 30 fps and 1.8 Mbit/s, re-encoded by
 FFmpeg with libx264 to H.264 Constrained Baseline, the form WhatsApp
 sends; tune with `width`, `height`, `fps`, and `bitrate` options. The
 source must be a file path or URL, since the audio and video players
-each open it. The handle adds `videoPlayer` and `videoResource`, and
+each open it. `audioSource` + `audioInputType` may supply a
+separately prepared audio track (for example pre-mastered raw PCM)
+while the video player reads the video file. The handle adds `videoPlayer` and `videoResource`, and
 `handle.done` resolves with `video-ended` or `audio-ended`, whichever
 finishes first. `sock.endCall()` stops it like a voice call.
 

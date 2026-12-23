@@ -25,8 +25,125 @@
 // call.hangup(). This module wires those steps together with a ringing
 // timeout and hangup when the audio ends.
 
+const { spawn } = require('child_process');
+const { PassThrough } = require('stream');
+
 const INSTALL_HINT =
   'npm install baileys-voip node-datachannel';
+
+// WhatsApp calls are not music channels: baileys-voip's PCM boundary
+// is s16le mono 16 kHz and the wire codec is MLow (WhatsApp's speech
+// codec, 60 ms frames; some group peers use Opus instead). Nothing
+// above ~8 kHz or in stereo can survive, and a loud, bass-heavy
+// stereo master fed in raw comes out muffled and distorted. The
+// default therefore masters the source for that boundary before the
+// codec sees it: proper -6 dB-per-side stereo downmix (no phasey
+// loudness jump), sub-bass and above-band content removed so the
+// codec does not waste bits on what it cannot carry, a small
+// presence lift, EBU R128 loudness to -14 LUFS with a -1.5 dBTP
+// ceiling, then a high-precision soxr resample to 16 kHz and a
+// lookahead limiter so no sample clips. Set
+// audioProcessing: 'none' for the old plain decode, or pass
+// loudnessLufs / truePeakDb / audioFilter to tune it.
+const CALL_SAMPLE_RATE = 16000;
+const DEFAULT_LOUDNESS_LUFS = -14;
+const DEFAULT_TRUE_PEAK_DB = -1.5;
+
+function audioOptions(opts = {}) {
+  const processing =
+    opts.audioProcessing == null ? 'enhanced' : opts.audioProcessing;
+  if (processing !== 'enhanced' && processing !== 'none') {
+    throw voipError(
+      'audioProcessing must be "enhanced" (default) or "none".',
+      'SILA_VOIP_BAD_OPTION'
+    );
+  }
+  const loudnessLufs =
+    opts.loudnessLufs == null ? DEFAULT_LOUDNESS_LUFS : opts.loudnessLufs;
+  const truePeakDb =
+    opts.truePeakDb == null ? DEFAULT_TRUE_PEAK_DB : opts.truePeakDb;
+  if (!Number.isFinite(loudnessLufs) || loudnessLufs < -40 || loudnessLufs > -5) {
+    throw voipError('loudnessLufs must be between -40 and -5.', 'SILA_VOIP_BAD_OPTION');
+  }
+  if (!Number.isFinite(truePeakDb) || truePeakDb < -9 || truePeakDb > 0) {
+    throw voipError('truePeakDb must be between -9 and 0.', 'SILA_VOIP_BAD_OPTION');
+  }
+  if (opts.audioFilter != null && typeof opts.audioFilter !== 'string') {
+    throw voipError('audioFilter must be an FFmpeg filter string.', 'SILA_VOIP_BAD_OPTION');
+  }
+  return { processing, loudnessLufs, truePeakDb, audioFilter: opts.audioFilter };
+}
+
+function buildCallAudioFilter(opts = {}) {
+  const { loudnessLufs, truePeakDb, audioFilter } = audioOptions(opts);
+  if (audioFilter) return audioFilter;
+  const limit = Math.pow(10, truePeakDb / 20).toFixed(4);
+  return [
+    // Mono sources are duplicated first so the pan coefficients
+    // always see two channels; 0.5/0.5 is the correct downmix and
+    // keeps correlated bass from jumping +6 dB into the limiter.
+    'aformat=channel_layouts=stereo',
+    'pan=mono|c0=0.5*c0+0.5*c1',
+    'highpass=f=65',
+    'lowpass=f=7800',
+    'equalizer=f=3200:width_type=o:width=1.2:g=1.5',
+    'loudnorm=I=' + loudnessLufs + ':TP=' + truePeakDb + ':LRA=11',
+    'aresample=' + CALL_SAMPLE_RATE +
+      ':resampler=soxr:precision=28:dither_method=triangular_hp',
+    'alimiter=limit=' + limit + ':attack=5:release=50:level=false',
+  ].join(',');
+}
+
+// Decode + master any FFmpeg-readable source to raw s16le mono
+// 16 kHz PCM, the exact format baileys-voip's raw resources take.
+function createEnhancedAudioStream(source, opts = {}) {
+  const ffmpeg = spawn(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-hide_banner',
+    '-loglevel', 'error',
+    '-i', typeof source === 'string' ? source : 'pipe:0',
+    '-vn',
+    '-af', buildCallAudioFilter(opts),
+    '-f', 's16le',
+    '-ar', String(CALL_SAMPLE_RATE),
+    '-ac', '1',
+    'pipe:1',
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const output = new PassThrough();
+  // The resource attaches its own error listener; this one only
+  // keeps a late FFmpeg failure after hangup from crashing the bot.
+  output.on('error', () => {});
+  let stderrTail = '';
+  ffmpeg.stderr.on('data', (chunk) => {
+    stderrTail = (stderrTail + chunk).slice(-500);
+  });
+  ffmpeg.stdout.pipe(output, { end: false });
+  ffmpeg.once('close', (code, signal) => {
+    if (code === 0) output.end();
+    else {
+      const detail = stderrTail.trim().split('\n').pop();
+      output.destroy(new Error(
+        'FFmpeg audio processing exited with ' + (code ?? signal) +
+          (detail ? ': ' + detail : '')
+      ));
+    }
+  });
+  ffmpeg.once('error', (err) => output.destroy(err));
+  ffmpeg.stdin.on('error', () => {});
+  if (typeof source !== 'string') {
+    source.on('error', (err) => output.destroy(err));
+    source.pipe(ffmpeg.stdin);
+  } else {
+    ffmpeg.stdin.end();
+  }
+  output.once('close', () => {
+    if (typeof source !== 'string') {
+      try { source.unpipe(ffmpeg.stdin); } catch (_) {}
+      try { source.destroy(); } catch (_) {}
+    }
+    if (ffmpeg.exitCode === null) ffmpeg.kill('SIGKILL');
+  });
+  return output;
+}
 
 function voipError(message, code, cause) {
   const err = new Error(message);
@@ -382,6 +499,12 @@ function waitForActive(call, timeoutMs, activeStatus, endedStatus) {
  * - volume: 0..n, enables inline volume on the resource.
  * - inputType: passed to createAudioResource ("arbitrary" default, or
  *   "raw" for s16le mono 16 kHz PCM). metadata is passed through too.
+ * - audioProcessing: "enhanced" (default) masters arbitrary sources
+ *   for the 16 kHz mono MLow call boundary (downmix, band-limit,
+ *   loudnorm to loudnessLufs -14 / truePeakDb -1.5, soxr resample,
+ *   limiter); "none" is the plain baileys-voip decode. Raw PCM and
+ *   prebuilt resources are never reprocessed. audioFilter overrides
+ *   the whole FFmpeg filter chain.
  * - dialer: "node-datachannel" (default), "udp" for Android-identity
  *   logins, or "browser"; or dialRelay, a baileys-voip RelayDialer.
  * - onStateChange(from, to, call), onPlayerStateChange(from, to, player),
@@ -394,6 +517,8 @@ async function callWithMedia(sock, jid, source, opts = {}, video = false) {
   const target = normalizeCallJid(jid);
   if (video) assertVideoSource(source); else assertAudioSource(source);
   const videoOpts = video ? videoOptions(opts) : null;
+  const audioOpts = audioOptions(opts);
+  if (video && opts.audioSource != null) assertAudioSource(opts.audioSource);
   const ringingTimeoutMs =
     opts.ringingTimeoutMs != null
       ? opts.ringingTimeoutMs
@@ -639,13 +764,34 @@ async function callWithMedia(sock, jid, source, opts = {}, video = false) {
 
   // Build the resource only once the call is Active, so FFmpeg does not
   // decode (and a stream does not drain) while the phone is still ringing.
-  resource = !video && isPrebuiltResource(source)
-    ? source
-    : voip.createAudioResource(source, {
-        inputType: opts.inputType,
+  // Audio source: for video calls opts.audioSource may carry a
+  // separately prepared (e.g. pre-mastered raw PCM) track while the
+  // video player reads the video file. Enhanced processing masters
+  // arbitrary sources for the 16 kHz mono call boundary; raw PCM
+  // and prebuilt resources are already in call format and pass
+  // through untouched.
+  const audioSource = video && opts.audioSource != null ? opts.audioSource : source;
+  const audioInputType = video && opts.audioSource != null
+    ? (opts.audioInputType || opts.inputType)
+    : opts.inputType;
+  if (!video && isPrebuiltResource(audioSource)) {
+    resource = audioSource;
+  } else if (audioOpts.processing === 'enhanced' && audioInputType !== 'raw') {
+    resource = voip.createAudioResource(
+      createEnhancedAudioStream(audioSource, opts),
+      {
+        inputType: 'raw',
         inlineVolume: opts.volume != null ? true : opts.inlineVolume,
         metadata: opts.metadata,
-      });
+      }
+    );
+  } else {
+    resource = voip.createAudioResource(audioSource, {
+      inputType: audioInputType,
+      inlineVolume: opts.volume != null ? true : opts.inlineVolume,
+      metadata: opts.metadata,
+    });
+  }
   if (opts.volume != null && resource.volume) {
     resource.volume.setVolume(opts.volume);
   }
@@ -661,10 +807,41 @@ async function callWithMedia(sock, jid, source, opts = {}, video = false) {
     });
   }
 
+  // A/V sync: the audio resource (especially pre-mastered raw PCM)
+  // can send its first frame immediately, while the video resource
+  // still has to spawn FFmpeg decode + libx264 encode before its
+  // first access unit exists. Starting both players at once put
+  // the audio seconds ahead of the picture for the whole call.
+  // So build the video resource first and hold BOTH players until
+  // its first frames are queued (readable), then start them in the
+  // same tick: one shared start time for audio and video.
+  if (videoPlayer && videoResource && videoResource.readable === false) {
+    const bufferTimeoutMs =
+      opts.videoBufferTimeoutMs == null ? 10000 : opts.videoBufferTimeoutMs;
+    const deadline = Date.now() + bufferTimeoutMs;
+    while (
+      videoResource.readable === false &&
+      !videoResource.ended &&
+      !videoResource.error &&
+      !finished &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    if (finished) return handle;
+    if (videoResource.error) {
+      fail(voipError(
+        'Video playback failed: ' +
+          (videoResource.error.message || videoResource.error),
+        'SILA_VOIP_VIDEO_ERROR', videoResource.error));
+      if (hangupOnAudioEnd) Promise.resolve(call.hangup && call.hangup()).catch(() => {});
+      return handle;
+    }
+  }
   call.subscribe(player);
   if (videoPlayer) call.subscribe(videoPlayer);
-  player.play(resource);
   if (videoPlayer) videoPlayer.play(videoResource);
+  player.play(resource);
 
   if (opts.waitForEnd) {
     await done;
@@ -681,7 +858,17 @@ async function callWithAudio(sock, jid, audioSource, opts = {}) {
  * video together. Defaults to 1280x720 at 30 fps and 1.8 Mbit/s,
  * re-encoded by FFmpeg/libx264 to H.264 Constrained Baseline, the form
  * WhatsApp sends. Options width/height/fps/bitrate/keyframeInterval
- * tune the video; the rest match callWithAudio. The handle adds
+ * tune the video (pass the source's exact fps, e.g. 29.97, not a
+ * rounded 30: rounding re-times the picture 0.1% fast and the
+ * audio drifts ahead over a full song). Playback of both tracks
+ * is held until the video resource's first frames are queued
+ * (opts.videoBufferTimeoutMs, default 10000), then audio and
+ * video start in the same tick, so the FFmpeg decode/encode
+ * startup does not put the audio ahead of the picture.
+ * opts.audioSource + opts.audioInputType may supply
+ * a separately prepared audio track (for example pre-mastered raw
+ * PCM) while the video player reads the video file; the rest match
+ * callWithAudio. The handle adds
  * videoPlayer and videoResource; done resolves 'video-ended' or
  * 'audio-ended', whichever finishes first.
  */
@@ -733,4 +920,7 @@ module.exports = {
   destroyCallManager,
   normalizeCallJid,
   assertCallCapableSocket,
+  buildCallAudioFilter,
+  createEnhancedAudioStream,
+  CALL_SAMPLE_RATE,
 };
