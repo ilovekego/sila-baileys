@@ -215,10 +215,18 @@ function autoViewStatus(sock, options = {}) {
     if (react) {
       try {
         if (reactDelayMs > 0) await sleep(reactDelayMs);
-        await ensureSession(participant, false);
+        // Reaction addressing must keep the poster's ORIGINAL identity
+        // form (usually @lid in Baileys 7.x). The view receipt above is
+        // PN-only, but converting the reaction key participant to PN
+        // makes WhatsApp deliver the heart to our own devices only:
+        // it shows on our side, never on the poster's. Keep the
+        // original participant for the reaction key + statusJidList
+        // so both use the same JID form as the incoming status.
+        const reactParticipant = job.key.participant || participant;
+        await ensureSession(reactParticipant, false);
         await sock.sendMessage(STATUS_JID, {
-          react: { text: react, key: { remoteJid: STATUS_JID, id: job.key.id, fromMe: false, participant } },
-        }, { statusJidList: [participant] });
+          react: { text: react, key: { remoteJid: STATUS_JID, id: job.key.id, fromMe: false, participant: reactParticipant } },
+        }, { statusJidList: [reactParticipant] });
         stats.reacted += 1;
       } catch (err) {
         log('warn', { statusId: job.key.id, err: err && err.message }, 'status reaction failed');

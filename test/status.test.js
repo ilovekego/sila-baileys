@@ -178,3 +178,19 @@ test('resolveStatusParticipant prefers PN fields', async () => {
   );
   assert.strictEqual(await resolveStatusParticipant({ participant: '1@lid' }, sock), null);
 });
+
+test('react keeps original LID participant, receipt stays PN', async () => {
+  const sock = fakeSock();
+  const handle = autoViewStatus(sock, { delayMs: 1, react: 'heart', reactDelayMs: 1 });
+  sock.ev.emit('messages.upsert', {
+    messages: [statusMsg('F2', { participant: '12345@lid', participantPn: '254700000002@s.whatsapp.net' })],
+    type: 'notify',
+  });
+  await sleep(80);
+  assert.strictEqual(handle.stats().viewed, 1);
+  assert.strictEqual(handle.stats().reacted, 1);
+  assert.strictEqual(sock.calls.receipts[0].participant, '254700000002@s.whatsapp.net');
+  assert.strictEqual(sock.calls.sent[0].content.react.key.participant, '12345@lid');
+  assert.deepStrictEqual(sock.calls.sent[0].opts.statusJidList, ['12345@lid']);
+  handle.stop();
+});
